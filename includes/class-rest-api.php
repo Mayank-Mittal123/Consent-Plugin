@@ -275,13 +275,22 @@ class Consent_Guard_REST_API {
 			// Atomic row-level SQL increment (works on MySQL/MariaDB and SQLite).
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 			$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = option_value + 1 WHERE option_name = %s", $option_name ) );
-			if ( false === $updated ) {
-				return true;
-			}
 
 			// Read current count directly from DB to avoid stale in-memory option cache.
-			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-			$current = (int) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $option_name ) );
+			$raw_current = ( false !== $updated )
+				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				? $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $option_name ) )
+				: null;
+
+			if ( false === $updated || null === $raw_current || false === $raw_current || ! is_numeric( $raw_current ) ) {
+				do_action( 'consent_guard_rate_limit_db_error', $key, isset( $wpdb->last_error ) ? (string) $wpdb->last_error : '' );
+				if ( apply_filters( 'consent_guard_rate_limit_fail_closed', false, $key ) ) {
+					return false;
+				}
+				return $this->check_bounded_fallback_rate_limit( $key, min( $limit, 10 ), $window_seconds );
+			}
+
+			$current = (int) $raw_current;
 
 			// Opportunistically clean up the previous window bucket and periodically sweep abandoned buckets.
 			if ( 1 === $current ) {
@@ -298,9 +307,26 @@ class Consent_Guard_REST_API {
 			return $current <= $limit;
 		}
 
-		// Final fallback if $wpdb->options is unavailable (e.g., isolated unit harness).
+		return $this->check_bounded_fallback_rate_limit( $key, $limit, $window_seconds );
+	}
+
+	/**
+	 * Bounded transient/in-memory fallback rate limiter used when SQL counter updates
+	 * fail or `$wpdb->options` is unavailable.
+	 *
+	 * @param string $key            Rate-limit bucket key.
+	 * @param int    $limit          Maximum allowed requests in window.
+	 * @param int    $window_seconds Window size in seconds.
+	 * @return bool
+	 */
+	private function check_bounded_fallback_rate_limit( $key, $limit, $window_seconds ) {
+		static $mem_buckets = array();
+
 		$now    = time();
-		$bucket = get_transient( $key );
+		$bucket = get_transient( 'cg_rlf_' . $key );
+		if ( ! is_array( $bucket ) || empty( $bucket['reset'] ) || (int) $bucket['reset'] <= $now ) {
+			$bucket = $mem_buckets[ $key ] ?? null;
+		}
 		if ( ! is_array( $bucket ) || empty( $bucket['reset'] ) || (int) $bucket['reset'] <= $now ) {
 			$bucket = array(
 				'count' => 0,
@@ -310,8 +336,9 @@ class Consent_Guard_REST_API {
 		if ( (int) $bucket['count'] >= $limit ) {
 			return false;
 		}
-		$bucket['count'] = (int) $bucket['count'] + 1;
-		set_transient( $key, $bucket, max( 1, (int) $bucket['reset'] - $now ) );
+		$bucket['count']     = (int) $bucket['count'] + 1;
+		$mem_buckets[ $key ] = $bucket;
+		set_transient( 'cg_rlf_' . $key, $bucket, max( 1, (int) $bucket['reset'] - $now ) );
 
 		return true;
 	}
@@ -428,14 +455,19 @@ class Consent_Guard_REST_API {
 			return new WP_Error( 'consent_guard_invalid_consent_id', __( 'Invalid consent_id parameter.', 'consent-guard' ), array( 'status' => 400 ) );
 		}
 
-		// Require unique event_id for idempotent retry handling.
+		// Require unique event_id for idempotent retry handling (optional opt-in migration filter for cached legacy clients).
 		$event_id = $payload['event_id'] ?? null;
 		if ( ! is_string( $event_id ) || ! preg_match( '/^[a-zA-Z0-9_-]{8,64}$/', $event_id ) ) {
-			return new WP_Error( 'consent_guard_missing_event_id', __( 'A valid event_id parameter is required.', 'consent-guard' ), array( 'status' => 400 ) );
+			if ( null === $event_id && apply_filters( 'consent_guard_allow_legacy_missing_event_id', false, $request ) ) {
+				$event_id = '';
+			} else {
+				return new WP_Error( 'consent_guard_missing_event_id', __( 'A valid event_id parameter is required.', 'consent-guard' ), array( 'status' => 400 ) );
+			}
 		}
 
 		// Validate optional occurred_at Unix timestamp (seconds); defaults to current server time.
-		$occurred_at = time();
+		$occurred_at          = time();
+		$occurred_at_supplied = false;
 		if ( array_key_exists( 'occurred_at', $payload ) && null !== $payload['occurred_at'] ) {
 			if ( ! is_int( $payload['occurred_at'] ) || $payload['occurred_at'] <= 0 ) {
 				return new WP_Error( 'consent_guard_invalid_occurred_at', __( 'Invalid occurred_at timestamp.', 'consent-guard' ), array( 'status' => 400 ) );
@@ -446,7 +478,8 @@ class Consent_Guard_REST_API {
 			if ( $payload['occurred_at'] > ( $now + 300 ) || ( $now - $payload['occurred_at'] ) > $max_age ) {
 				return new WP_Error( 'consent_guard_invalid_occurred_at', __( 'The occurred_at timestamp is outside the permitted window.', 'consent-guard' ), array( 'status' => 400 ) );
 			}
-			$occurred_at = $payload['occurred_at'];
+			$occurred_at          = $payload['occurred_at'];
+			$occurred_at_supplied = true;
 		}
 
 		// Validate action.
@@ -506,14 +539,15 @@ class Consent_Guard_REST_API {
 
 		$result = Consent_Guard_Database::insert_log_idempotent(
 			array(
-				'event_id'        => $event_id,
-				'consent_id'      => $consent_id,
-				'consent_version' => $consent_version,
-				'compliance_mode' => Consent_Guard_Settings::get( 'compliance_mode', 'both' ),
-				'action'          => $action,
-				'categories'      => $normalized,
-				'page_url'        => $page_url,
-				'occurred_at'     => $occurred_at,
+				'event_id'             => $event_id,
+				'consent_id'           => $consent_id,
+				'consent_version'      => $consent_version,
+				'compliance_mode'      => Consent_Guard_Settings::get( 'compliance_mode', 'both' ),
+				'action'               => $action,
+				'categories'           => $normalized,
+				'page_url'             => $page_url,
+				'occurred_at'          => $occurred_at,
+				'occurred_at_supplied' => $occurred_at_supplied,
 			)
 		);
 
@@ -535,7 +569,7 @@ class Consent_Guard_REST_API {
 
 		$deduplicated = ! empty( $result['deduplicated'] );
 
-		return new WP_REST_Response(
+		$response = new WP_REST_Response(
 			array(
 				'logged'       => true,
 				'id'           => (int) $result['id'],
@@ -543,5 +577,10 @@ class Consent_Guard_REST_API {
 			),
 			$deduplicated ? 200 : 201
 		);
+		if ( method_exists( $response, 'header' ) ) {
+			$response->header( 'X-ConsentGuard-API-Version', defined( 'CONSENT_GUARD_VERSION' ) ? CONSENT_GUARD_VERSION : '1.1.0' );
+		}
+
+		return $response;
 	}
 }

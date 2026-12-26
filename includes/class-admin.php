@@ -1069,7 +1069,8 @@ class Consent_Guard_Admin {
 			<table class="widefat striped cg-logs-table">
 				<thead>
 					<tr>
-						<th><?php esc_html_e( 'Timestamp (UTC)', 'consent-guard' ); ?></th>
+						<th><?php esc_html_e( 'Occurred (UTC)', 'consent-guard' ); ?></th>
+						<th><?php esc_html_e( 'Received (UTC)', 'consent-guard' ); ?></th>
 						<th><?php esc_html_e( 'Consent ID', 'consent-guard' ); ?></th>
 						<th><?php esc_html_e( 'Action', 'consent-guard' ); ?></th>
 						<th><?php esc_html_e( 'Version', 'consent-guard' ); ?></th>
@@ -1081,7 +1082,7 @@ class Consent_Guard_Admin {
 				<tbody>
 					<?php if ( empty( $result['items'] ) ) : ?>
 						<tr>
-							<td colspan="7" style="text-align:center;padding:24px;">
+							<td colspan="8" style="text-align:center;padding:24px;">
 								<?php esc_html_e( 'No consent records found yet.', 'consent-guard' ); ?>
 							</td>
 						</tr>
@@ -1092,8 +1093,10 @@ class Consent_Guard_Admin {
 							if ( ! is_array( $cats ) ) {
 								$cats = array();
 							}
+							$occurred_display = ! empty( $row['occurred_at'] ) ? $row['occurred_at'] : $row['created_at'];
 							?>
 							<tr>
+								<td><?php echo esc_html( $occurred_display ); ?></td>
 								<td><?php echo esc_html( $row['created_at'] ); ?></td>
 								<td><code><?php echo esc_html( $row['consent_id'] ); ?></code></td>
 								<td><span class="cg-action-pill cg-act-<?php echo esc_attr( $row['action'] ); ?>"><?php echo esc_html( str_replace( '_', ' ', $row['action'] ) ); ?></span></td>

@@ -574,7 +574,8 @@ class Consent_Guard_Script_Blocker {
 	}
 
 	/**
-	 * Decode HTML character references in an attribute value for browser-equivalent rule matching.
+	 * Decode HTML character references in an attribute value, including HTML5
+	 * semicolon-less numeric character references (`&#98` / `&#x62`).
 	 *
 	 * @param string $value Raw HTML attribute value.
 	 * @return string Decoded value.
@@ -586,7 +587,38 @@ class Consent_Guard_Script_Blocker {
 		if ( false === strpos( $value, '&' ) ) {
 			return $value;
 		}
-		return html_entity_decode( $value, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+
+		// Decode numeric character references even when trailing semicolon is omitted (HTML5 spec).
+		$decoded = preg_replace_callback(
+			'/&#(?:x([0-9a-fA-F]{1,6})|([0-9]{1,7}));?/i',
+			function ( $m ) {
+				$code = '' !== $m[1] ? hexdec( $m[1] ) : (int) $m[2];
+				if ( $code <= 0 || $code > 0x10FFFF || ( $code >= 0xD800 && $code <= 0xDFFF ) ) {
+					return $m[0];
+				}
+				return html_entity_decode( '&#' . $code . ';', ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+			},
+			$value
+		);
+		if ( ! is_string( $decoded ) ) {
+			$decoded = $value;
+		}
+
+		return html_entity_decode( $decoded, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+	}
+
+	/**
+	 * Normalize a URL attribute value to match browser WHATWG URL parsing:
+	 * decode HTML character references, strip ASCII tab/CR/LF (`\t`, `\r`, `\n`),
+	 * and trim leading/trailing C0 control and space characters.
+	 *
+	 * @param string $value Raw URL attribute value.
+	 * @return string Browser-equivalent normalized URL.
+	 */
+	private function normalize_url_for_matching( $value ) {
+		$decoded = $this->decode_attribute_value( $value );
+		$no_tabs = str_replace( array( "\t", "\r", "\n" ), '', $decoded );
+		return trim( $no_tabs, " \t\n\r\0\x0B" );
 	}
 
 	/**
@@ -643,11 +675,11 @@ class Consent_Guard_Script_Blocker {
 			}
 		}
 
-		$raw_src      = isset( $attrs_by_key['src'] ) ? $attrs_by_key['src']['value'] : '';
-		$decoded_src  = $this->decode_attribute_value( $raw_src );
-		$decoded_open = $this->decode_attribute_value( $open_parsed['raw_open'] );
-		$match_source = $enqueued_src . ' ' . $raw_src . ' ' . $decoded_src . ' ' . $decoded_open . "\n" . $inner_body;
-		$matched_rule = $this->match_script_rule( $handle, $match_source );
+		$raw_src        = isset( $attrs_by_key['src'] ) ? $attrs_by_key['src']['value'] : '';
+		$normalized_src = $this->normalize_url_for_matching( $raw_src );
+		$decoded_open   = $this->decode_attribute_value( $open_parsed['raw_open'] );
+		$match_source   = $enqueued_src . ' ' . $raw_src . ' ' . $normalized_src . ' ' . $decoded_open . "\n" . $inner_body;
+		$matched_rule   = $this->match_script_rule( $handle, $match_source );
 
 		if ( ! $matched_rule ) {
 			return $full_element;
@@ -670,12 +702,12 @@ class Consent_Guard_Script_Blocker {
 				continue;
 			}
 			if ( 'src' === $attr['name'] ) {
-				$normalized_src = $this->decode_attribute_value( $attr['value'] );
-				$new_attrs[]    = array(
+				$clean_src   = $this->normalize_url_for_matching( $attr['value'] );
+				$new_attrs[] = array(
 					'raw_name'  => 'data-consent-src',
 					'name'      => 'data-consent-src',
 					'has_value' => true,
-					'value'     => esc_attr( $normalized_src ),
+					'value'     => esc_attr( $clean_src ),
 					'quote'     => '"',
 				);
 				continue;
@@ -757,14 +789,14 @@ class Consent_Guard_Script_Blocker {
 
 		$src_val        = isset( $attrs_by_key['src'] ) ? $attrs_by_key['src']['value'] : '';
 		$srcdoc_val     = isset( $attrs_by_key['srcdoc'] ) ? $attrs_by_key['srcdoc']['value'] : '';
-		$decoded_src    = $this->decode_attribute_value( $src_val );
+		$normalized_src = $this->normalize_url_for_matching( $src_val );
 		$decoded_srcdoc = $this->decode_attribute_value( $srcdoc_val );
 
 		if ( '' === $src_val && '' === $srcdoc_val ) {
 			return $full_element;
 		}
 
-		$match_haystack = $src_val . "\n" . $decoded_src . "\n" . $srcdoc_val . "\n" . $decoded_srcdoc;
+		$match_haystack = $src_val . "\n" . $normalized_src . "\n" . $srcdoc_val . "\n" . $decoded_srcdoc;
 		$matched_rule   = null;
 
 		foreach ( $this->get_active_rules() as $rule ) {
@@ -800,7 +832,7 @@ class Consent_Guard_Script_Blocker {
 					'raw_name'  => 'data-consent-src',
 					'name'      => 'data-consent-src',
 					'has_value' => true,
-					'value'     => esc_attr( $this->decode_attribute_value( $attr['value'] ) ),
+					'value'     => esc_attr( $this->normalize_url_for_matching( $attr['value'] ) ),
 					'quote'     => '"',
 				);
 				continue;

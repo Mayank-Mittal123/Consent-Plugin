@@ -4,7 +4,7 @@ Tags: gdpr, ccpa, cookie consent, google consent mode, wp consent api, privacy
 Requires at least: 6.0
 Tested up to: 6.7
 Requires PHP: 7.4
-Stable tag: 1.0.9
+Stable tag: 1.1.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -20,15 +20,15 @@ Source & Issue Tracker: https://github.com/Mayank-Mittal123/Consent-Plugin
 
 * **Full GDPR & CCPA Compliance**: Supports GDPR opt-in, CCPA opt-out ("Do Not Sell or Share My Personal Information"), or Dual GDPR + CCPA mode, with consistent server- and client-side Global Privacy Control (GPC) enforcement.
 * **Granular Consent Categories**: Necessary (always active), Preferences, Analytics, and Marketing with customizable titles and descriptions.
-* **Prior Script & Iframe Blocking**: Uses an HTML-aware tokenizer to automatically block matching enqueued scripts and inline/HTML `<script>` or `<iframe>` tags (including both `src` and `srcdoc`, HTML-encoded URLs, and HTML fragments) until consent is granted, then executes them via a centralized dependency-ordered scheduler.
+* **Prior Script & Iframe Blocking**: Uses an HTML-aware tokenizer to automatically block matching enqueued scripts and inline/HTML `<script>` or `<iframe>` tags (including both `src` and `srcdoc`, HTML-encoded URLs, and HTML fragments) until consent is granted, then executes them via a centralized per-category dependency-ordered scheduler.
 * **Google Consent Mode v2**: Emits default consent signals early in `<head>` (`ad_storage`, `ad_user_data`, `ad_personalization`, `analytics_storage`, `functionality_storage`, `personalization_storage`, `security_storage`) and dynamically pushes updates via `gtag('consent', 'update', ...)` and `dataLayer`.
 * **WP Consent API Compatibility**: Automatically registers with the official WP Consent API plugin and synchronizes consent states in real time.
-* **Consent Audit Log**: Stores anonymized, privacy-minimized, idempotent consent records (salted SHA-256 IP hash, consent UUID, required unique event ID with conflict detection, validated policy version, categories, action, query-stripped page URL, event occurrence time, and server receipt time) in a dedicated database table with admin filtering, keyset-paginated CSV export, legacy URL sanitization, and automatic retention cleanup.
+* **Consent Audit Log**: Stores anonymized, privacy-minimized, idempotent consent records (salted SHA-256 IP hash, consent UUID, required unique event ID with full canonical conflict detection, validated policy version, categories, action, query-stripped page URL, event occurrence time, and server receipt time) in a dedicated database table with occurrence-ordered admin filtering, keyset-paginated CSV export, legacy URL sanitization, and automatic retention cleanup.
 * **Customizable UI & Shortcodes**: Configure layout position, colors, copy, privacy policy link, persistent floating Cookie Settings reopen button (enabled by default), and embed `[consent_guard_settings]`, `[consent_guard_do_not_sell]`, or `[consent_guard_status]` anywhere on your site.
 
 == Installation ==
 
-1. Upload `consent-guard-v1.0.9.zip` (which extracts into the stable `consent-guard/` plugin directory) via **Plugins > Add New > Upload Plugin** in your WordPress admin dashboard, or extract the `consent-guard` folder into `/wp-content/plugins/`.
+1. Upload `consent-guard-v1.1.0.zip` (which extracts into the stable `consent-guard/` plugin directory) via **Plugins > Add New > Upload Plugin** in your WordPress admin dashboard, or extract the `consent-guard` folder into `/wp-content/plugins/`.
 2. Activate **ConsentGuard** through the **Plugins** menu.
 3. Navigate to **ConsentGuard** in the WordPress admin sidebar to customize your banner, script blocking rules, and integrations.
 
@@ -46,13 +46,18 @@ Add `type="text/plain"` and `data-consent-category="analytics"` (or `preferences
 
 = What are the script-blocking coverage and withdrawal boundaries? =
 
-ConsentGuard's prior blocker gates WordPress-enqueued scripts, server-rendered `<script>` and `<iframe>` tags (both `src` and `srcdoc`), HTML fragments, and dynamically inserted elements carrying `data-consent-category` or registered via `window.ConsentGuard.loadScript()`. Arbitrary unmarked scripts injected at runtime by third-party code, standalone tracking `<img>` pixels, direct fetch/beacon calls, or server-side trackers cannot be universally intercepted by client-side DOM observation alone and should be governed via Google Consent Mode v2 triggers inside GTM or registered through `ConsentGuard.loadScript()` / `ConsentGuard.onConsent()`. On withdrawal, ConsentGuard invokes provider-specific revocation hooks (GA4 `ga-disable-*`, Meta `fbq('consent', 'revoke')`, Clarity `clarity('consent', false)`, TikTok `ttq.revokeConsent()` — and restores them on re-grant), clears accessible first-party tracker cookies and storage keys, synchronizes across open tabs, and reloads the page by default (`reload_on_revoke`). Note that already-in-flight network requests, already-running third-party JS timers, and `HttpOnly`/third-party cookies cannot be universally halted without a page reload.
+ConsentGuard's prior blocker gates WordPress-enqueued scripts, server-rendered `<script>` and `<iframe>` tags (both `src` and `srcdoc`), HTML fragments, and dynamically inserted elements carrying `data-consent-category` or registered via `window.ConsentGuard.loadScript()`. Arbitrary unmarked scripts injected at runtime by third-party code, standalone tracking `<img>` pixels, direct fetch/beacon calls, or server-side trackers cannot be universally intercepted by client-side DOM observation alone and should be governed via Google Consent Mode v2 triggers inside GTM or registered through `ConsentGuard.loadScript()` / `ConsentGuard.onConsent()`. On withdrawal, ConsentGuard invokes provider-specific revocation hooks (GA4 `ga-disable-*`, Meta `fbq('consent', 'revoke')`, Clarity `clarity('consent', false)`, TikTok `ttq.revokeConsent()` — and restores only flags changed by ConsentGuard on re-grant), clears accessible first-party tracker cookies and storage keys, synchronizes across open tabs, and reloads the page by default (`reload_on_revoke`). Note that already-in-flight network requests, already-running third-party JS timers, and `HttpOnly`/third-party cookies cannot be universally halted without a page reload.
 
 = Does ConsentGuard store raw visitor IP addresses or URL query parameters? =
 
 No. Before saving any record to the consent audit log, ConsentGuard hashes the visitor IP with a site-specific cryptographic salt (`SHA-256`) and strips query strings, fragments, and credentials from recorded page URLs so personal data or tokens in URLs are never retained.
 
 == Changelog ==
+
+= 1.1.0 =
+* Script blocker & provider state fixes: normalized tracking URLs per HTML5/WHATWG rules (decoding semicolon-less numeric character references and stripping ASCII tab/CR/LF characters before rule matching); preserved pre-existing `window['ga-disable-*'] === true` opt-out flags so re-granting consent only restores flags changed by ConsentGuard.
+* Scheduler, loader & storage fixes: scoped external script dependency waiting per category with a bounded safety timeout so a slow or revoked dependency in one category never delays unrelated consented categories; fixed boolean `nomodule: false` handling in `ConsentGuard.loadScript()` to omit false boolean attributes; added non-destructive startup cleanup removing legacy v1.0.8 `consent_guard_sync_evt` `localStorage` payloads.
+* Audit integrity, admin chronology & operational hardening: included supplied `occurred_at` in canonical `event_id` conflict checks (returning HTTP 409 on timestamp mismatch while keeping retries idempotent); updated admin audit log ordering to `COALESCE(occurred_at, created_at) DESC, created_at DESC, id DESC` and displayed both **Occurred (UTC)** and **Received (UTC)** columns; upgraded rate-limit bucket housekeeping to keyset pagination with a persisted cursor (`cg_rl_gc_cursor`); replaced silent fail-open on SQL rate-limit DB errors with monitoring (`consent_guard_rate_limit_db_error`), optional fail-closed filter (`consent_guard_rate_limit_fail_closed`), and a bounded conservative fallback; added upgrade cache-invalidation hooks (`WP Rocket`, `LiteSpeed`, `W3TC`, `consent_guard_upgraded`) and opt-in `consent_guard_allow_legacy_missing_event_id` migration filter for cached pre-v1.0.8 clients.
 
 = 1.0.9 =
 * Consent & script-loader blockers fixed: hardened `ConsentGuard.loadScript()` with a strict safe-attribute allowlist so callers cannot bypass consent gating or overwrite `type`, `src`, or `data-consent-*` attributes (preserving `type="module"` safely via `data-consent-original-type`); fixed Google Consent Mode remaining `granted` after cookie clearing/invalidation by forcing an explicit GCM `update` on reset; retained in-flight external script dependencies across rapid withdrawal/re-grant toggles so dependent inline scripts never execute before their dependency settles.

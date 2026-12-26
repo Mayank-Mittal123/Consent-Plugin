@@ -35,7 +35,7 @@
 	var schedulerRunning = false;
 
 	// Track provider disable/revocation flags created by ConsentGuard so re-grant restores them.
-	var pluginDisabledGaIds = [];
+	var pluginDisabledGaFlags = {};
 	var pluginRevokedProviders = {
 		clarity: false,
 		fbq: false,
@@ -305,18 +305,30 @@
 		if (!id) {
 			return;
 		}
-		window['ga-disable-' + id] = true;
-		if (pluginDisabledGaIds.indexOf(id) === -1) {
-			pluginDisabledGaIds.push(id);
+		var flagName = 'ga-disable-' + id;
+		// Never record or later overwrite a pre-existing opt-out flag that was already true before ConsentGuard acted.
+		if (window[flagName] === true) {
+			return;
 		}
+		if (!hasOwn(pluginDisabledGaFlags, id)) {
+			pluginDisabledGaFlags[id] = {
+				hadOwn: hasOwn(window, flagName),
+				originalValue: window[flagName]
+			};
+		}
+		window[flagName] = true;
 	}
 
 	function restoreGrantedTrackers(categories) {
 		if (categories.analytics) {
-			for (var i = 0; i < pluginDisabledGaIds.length; i++) {
-				window['ga-disable-' + pluginDisabledGaIds[i]] = false;
+			var ids = Object.keys(pluginDisabledGaFlags);
+			for (var i = 0; i < ids.length; i++) {
+				var id = ids[i];
+				var entry = pluginDisabledGaFlags[id];
+				var flagName = 'ga-disable-' + id;
+				window[flagName] = entry && entry.hadOwn ? entry.originalValue : false;
+				delete pluginDisabledGaFlags[id];
 			}
-			pluginDisabledGaIds = [];
 
 			if (pluginRevokedProviders.clarity) {
 				pluginRevokedProviders.clarity = false;
@@ -599,70 +611,105 @@
 		}
 	}
 
+	function hasPendingExternalForCategory(cat) {
+		for (var i = 0; i < pendingExternalJobs.length; i++) {
+			if (pendingExternalJobs[i].category === cat) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/**
-	 * Centralized FIFO queue drainer. Never runs two concurrent ordered queues
-	 * and strictly waits for any in-flight external dependency (even across rapid
-	 * withdrawal/re-grant toggles) before executing subsequent queued scripts.
+	 * Centralized per-category FIFO queue drainer. Strictly waits for any
+	 * in-flight external dependency in the SAME category (even across rapid
+	 * withdrawal/re-grant toggles) while allowing unrelated consented categories
+	 * to proceed immediately without being blocked by slow/revoked jobs.
 	 */
 	function drainOrderedQueue() {
-		if (schedulerRunning || pendingExternalJobs.length > 0) {
+		if (schedulerRunning) {
 			return;
 		}
 		schedulerRunning = true;
 
-		while (orderedQueue.length > 0) {
-			var placeholder = orderedQueue.shift();
-			var cat = placeholder.getAttribute('data-consent-category');
+		var loadTimeoutMs = (typeof cfg.scriptLoadTimeoutMs === 'number' && cfg.scriptLoadTimeoutMs > 0) ? cfg.scriptLoadTimeoutMs : 15000;
 
-			// Re-verify live consent state immediately before executing each queued script.
-			if (!hasCategoryConsent(state.categories, cat) || placeholder.getAttribute('data-consent-executed') === 'true' || !placeholder.parentNode) {
+		try {
+			while (orderedQueue.length > 0) {
+				var nextIdx = -1;
+				for (var q = 0; q < orderedQueue.length; q++) {
+					var candidateCat = orderedQueue[q].getAttribute('data-consent-category');
+					if (!hasPendingExternalForCategory(candidateCat)) {
+						nextIdx = q;
+						break;
+					}
+				}
+
+				// All remaining queued items are waiting on in-flight external scripts in their own categories.
+				if (nextIdx === -1) {
+					break;
+				}
+
+				var placeholder = orderedQueue.splice(nextIdx, 1)[0];
+				var cat = placeholder.getAttribute('data-consent-category');
+
+				// Re-verify live consent state immediately before executing each queued script.
+				if (!hasCategoryConsent(state.categories, cat) || placeholder.getAttribute('data-consent-executed') === 'true' || !placeholder.parentNode) {
+					placeholder.removeAttribute('data-consent-queued');
+					continue;
+				}
+
 				placeholder.removeAttribute('data-consent-queued');
-				continue;
-			}
+				placeholder.setAttribute('data-consent-executed', 'true');
 
-			placeholder.removeAttribute('data-consent-queued');
-			placeholder.setAttribute('data-consent-executed', 'true');
+				var liveScript = buildLiveScript(placeholder);
+				var src = placeholder.getAttribute('data-consent-src');
 
-			var liveScript = buildLiveScript(placeholder);
-			var src = placeholder.getAttribute('data-consent-src');
+				if (src) {
+					(function (jobCat, scriptEl, scriptSrc, ph) {
+						var job = {
+							category: jobCat,
+							scriptEl: scriptEl,
+							revoked: false,
+							done: false,
+							timer: null,
+							onDone: null
+						};
+						job.onDone = function () {
+							if (job.done) {
+								return;
+							}
+							job.done = true;
+							if (job.timer) {
+								clearTimeout(job.timer);
+								job.timer = null;
+							}
+							var idx = pendingExternalJobs.indexOf(job);
+							if (idx !== -1) {
+								pendingExternalJobs.splice(idx, 1);
+							}
+							drainOrderedQueue();
+						};
 
-			if (src) {
-				var job = {
-					category: cat,
-					scriptEl: liveScript,
-					revoked: false,
-					done: false,
-					onDone: null
-				};
-				job.onDone = function () {
-					if (job.done) {
-						return;
-					}
-					job.done = true;
-					var idx = pendingExternalJobs.indexOf(job);
-					if (idx !== -1) {
-						pendingExternalJobs.splice(idx, 1);
-					}
-					schedulerRunning = false;
-					drainOrderedQueue();
-				};
+						pendingExternalJobs.push(job);
+						job.timer = setTimeout(job.onDone, loadTimeoutMs);
+						scriptEl.async = false;
+						scriptEl.addEventListener('load', job.onDone);
+						scriptEl.addEventListener('error', job.onDone);
+						scriptEl.src = scriptSrc;
 
-				pendingExternalJobs.push(job);
-				liveScript.async = false;
-				liveScript.addEventListener('load', job.onDone);
-				liveScript.addEventListener('error', job.onDone);
-				liveScript.src = src;
+						// Replace placeholder cleanly to avoid duplicate script IDs in the DOM.
+						ph.parentNode.replaceChild(scriptEl, ph);
+					})(cat, liveScript, src, placeholder);
+					continue;
+				}
 
-				// Replace placeholder cleanly to avoid duplicate script IDs in the DOM.
+				liveScript.textContent = placeholder.textContent;
 				placeholder.parentNode.replaceChild(liveScript, placeholder);
-				return;
 			}
-
-			liveScript.textContent = placeholder.textContent;
-			placeholder.parentNode.replaceChild(liveScript, placeholder);
+		} finally {
+			schedulerRunning = false;
 		}
-
-		schedulerRunning = false;
 	}
 
 	function enqueueBlockedScripts(categories) {
@@ -877,6 +924,7 @@
 		try {
 			if (window.localStorage) {
 				window.localStorage.removeItem(getSyncStorageKey());
+				window.localStorage.removeItem(SYNC_STORAGE_KEY);
 			}
 		} catch (e) {
 			// Ignore storage errors.
@@ -1472,6 +1520,9 @@
 	}
 
 	function init() {
+		// Non-destructive migration: remove any legacy v1.0.8 localStorage consent payload.
+		clearSyncStorageSignal();
+
 		var rawSaved = readCookie(cfg.cookieName || 'consent_guard_consent');
 		var saved = parseValidSavedConsent(rawSaved);
 		var gpcEnabled = isGpcActive();
@@ -1598,12 +1649,20 @@
 						}
 						continue;
 					}
+					if (lowerKey === 'nomodule') {
+						if (val === true || val === '' || (typeof val === 'string' && val.trim().toLowerCase() === 'nomodule')) {
+							el.setAttribute('nomodule', '');
+						}
+						continue;
+					}
 					// Never allow caller to overwrite src or internal consent metadata.
 					if (lowerKey === 'src' || lowerKey.indexOf('data-consent-') === 0 || lowerKey.indexOf('data-cg-') === 0) {
 						continue;
 					}
 					if (hasOwn(safeAttrs, lowerKey) || (lowerKey.indexOf('data-') === 0 && /^[a-z0-9_-]+$/.test(lowerKey))) {
-						el.setAttribute(lowerKey, val === true ? '' : String(val));
+						if (val !== false && val !== null && val !== undefined) {
+							el.setAttribute(lowerKey, val === true ? '' : String(val));
+						}
 					}
 				}
 			}

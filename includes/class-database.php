@@ -195,7 +195,20 @@ class Consent_Guard_Database {
 		if ( CONSENT_GUARD_DB_VERSION !== $installed ) {
 			// Preserve pre-upgrade consent_version in the historical policy registry before any changes.
 			Consent_Guard_Settings::record_known_consent_version( (string) Consent_Guard_Settings::get( 'consent_version', '1.0' ) );
-			self::create_table();
+			$upgraded = self::create_table();
+			if ( $upgraded && '' !== $installed ) {
+				// Best-effort cache invalidation so cached legacy frontend assets refresh cleanly after upgrade.
+				if ( function_exists( 'rocket_clean_domain' ) ) {
+					rocket_clean_domain();
+				}
+				if ( has_action( 'litespeed_purge_all' ) ) {
+					do_action( 'litespeed_purge_all', 'ConsentGuard upgrade' );
+				}
+				if ( function_exists( 'w3tc_flush_all' ) ) {
+					w3tc_flush_all();
+				}
+				do_action( 'consent_guard_upgraded', $installed, CONSENT_GUARD_DB_VERSION );
+			}
 		}
 	}
 
@@ -314,7 +327,7 @@ class Consent_Guard_Database {
 	 * Compare an existing committed audit row against incoming canonical event fields
 	 * to distinguish genuine retries from conflicting event_id reuse.
 	 *
-	 * @param array $existing Existing DB row (`consent_id`, `consent_version`, `action`, `categories`, `page_url`).
+	 * @param array $existing Existing DB row (`consent_id`, `consent_version`, `action`, `categories`, `page_url`, `occurred_at`).
 	 * @param array $incoming Canonical incoming fields.
 	 * @return bool True when canonical content is identical.
 	 */
@@ -330,6 +343,14 @@ class Consent_Guard_Database {
 		}
 		if ( (string) ( $existing['page_url'] ?? '' ) !== (string) $incoming['page_url'] ) {
 			return false;
+		}
+
+		// When the caller explicitly supplied occurred_at, verify it matches the committed event time.
+		if ( ! empty( $incoming['occurred_at_supplied'] ) ) {
+			$existing_occurred = (string) ( $existing['occurred_at'] ?? '' );
+			if ( '' !== $existing_occurred && $existing_occurred !== (string) $incoming['occurred_at'] ) {
+				return false;
+			}
 		}
 
 		$existing_cats = json_decode( (string) ( $existing['categories'] ?? '{}' ), true );
@@ -352,8 +373,9 @@ class Consent_Guard_Database {
 	 *
 	 * - When `event_id` matches an already-committed row with identical canonical content,
 	 *   returns `{ id, deduplicated: true, conflict: false }`.
-	 * - When `event_id` matches an existing row with DIFFERENT content, returns
-	 *   `{ id: false, deduplicated: false, conflict: true }` so callers can emit HTTP 409.
+	 * - When `event_id` matches an existing row with DIFFERENT content (including changed
+	 *   supplied `occurred_at`), returns `{ id: false, deduplicated: false, conflict: true }`
+	 *   so callers can emit HTTP 409.
 	 *
 	 * @param array $data Log fields.
 	 * @return array{id: int|false, deduplicated: bool, conflict: bool}
@@ -408,28 +430,33 @@ class Consent_Guard_Database {
 		$raw_url     = isset( $data['page_url'] ) && is_string( $data['page_url'] ) ? $data['page_url'] : '';
 		$received_at = current_time( 'mysql', true );
 
-		$occurred_at = $received_at;
+		$occurred_at          = $received_at;
+		$occurred_at_supplied = ! empty( $data['occurred_at_supplied'] );
 		if ( isset( $data['occurred_at'] ) ) {
 			if ( is_int( $data['occurred_at'] ) && $data['occurred_at'] > 0 ) {
-				$occurred_at = gmdate( 'Y-m-d H:i:s', $data['occurred_at'] );
+				$occurred_at          = gmdate( 'Y-m-d H:i:s', $data['occurred_at'] );
+				$occurred_at_supplied = array_key_exists( 'occurred_at_supplied', $data ) ? ! empty( $data['occurred_at_supplied'] ) : true;
 			} elseif ( is_string( $data['occurred_at'] ) && preg_match( '/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $data['occurred_at'] ) ) {
-				$occurred_at = $data['occurred_at'];
+				$occurred_at          = $data['occurred_at'];
+				$occurred_at_supplied = array_key_exists( 'occurred_at_supplied', $data ) ? ! empty( $data['occurred_at_supplied'] ) : true;
 			}
 		}
 
 		$canonical = array(
-			'consent_id'      => $consent_id,
-			'consent_version' => substr( sanitize_text_field( $raw_version ), 0, 32 ),
-			'action'          => substr( sanitize_key( $raw_action ), 0, 32 ),
-			'categories'      => $encoded_categories,
-			'page_url'        => self::sanitize_audit_url( $raw_url ),
+			'consent_id'           => $consent_id,
+			'consent_version'      => substr( sanitize_text_field( $raw_version ), 0, 32 ),
+			'action'               => substr( sanitize_key( $raw_action ), 0, 32 ),
+			'categories'           => $encoded_categories,
+			'page_url'             => self::sanitize_audit_url( $raw_url ),
+			'occurred_at'          => $occurred_at,
+			'occurred_at_supplied' => $occurred_at_supplied,
 		);
 
 		$table = self::get_table_name();
 
 		if ( '' !== $event_id ) {
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-			$existing = $wpdb->get_row( $wpdb->prepare( "SELECT id, consent_id, consent_version, action, categories, page_url FROM {$table} WHERE event_id = %s LIMIT 1", $event_id ), ARRAY_A );
+			$existing = $wpdb->get_row( $wpdb->prepare( "SELECT id, consent_id, consent_version, action, categories, page_url, occurred_at FROM {$table} WHERE event_id = %s LIMIT 1", $event_id ), ARRAY_A );
 			if ( is_array( $existing ) && ! empty( $existing['id'] ) ) {
 				if ( self::events_match_canonically( $existing, $canonical ) ) {
 					return array(
@@ -477,7 +504,7 @@ class Consent_Guard_Database {
 		// Handle concurrent duplicate-key race gracefully when event_id was committed simultaneously.
 		if ( '' !== $event_id ) {
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-			$existing = $wpdb->get_row( $wpdb->prepare( "SELECT id, consent_id, consent_version, action, categories, page_url FROM {$table} WHERE event_id = %s LIMIT 1", $event_id ), ARRAY_A );
+			$existing = $wpdb->get_row( $wpdb->prepare( "SELECT id, consent_id, consent_version, action, categories, page_url, occurred_at FROM {$table} WHERE event_id = %s LIMIT 1", $event_id ), ARRAY_A );
 			if ( is_array( $existing ) && ! empty( $existing['id'] ) ) {
 				if ( self::events_match_canonically( $existing, $canonical ) ) {
 					return array(
@@ -570,7 +597,8 @@ class Consent_Guard_Database {
 
 	/**
 	 * Delete expired SQL rate-limit bucket options (`cg_rlb_*`) older than the
-	 * immediately preceding window. Bounded per call to avoid table locks.
+	 * immediately preceding window using stable keyset pagination (`option_id > cursor`)
+	 * so busy sites progress through all rows rather than rescanning the same active rows.
 	 *
 	 * @param int $window_seconds Window length in seconds.
 	 * @param int $max_deletes    Maximum bucket rows to delete per sweep.
@@ -585,32 +613,56 @@ class Consent_Guard_Database {
 
 		$current_window = (int) floor( time() / max( 1, (int) $window_seconds ) );
 		$cutoff_window  = $current_window - 1;
-		$limit          = max( 1, min( 1000, absint( $max_deletes ) ) );
+		$delete_budget  = max( 1, min( 1000, absint( $max_deletes ) ) );
+		$batch_size     = min( 200, $delete_budget );
+		$scan_budget    = max( 1000, $delete_budget * 5 );
+		$cursor         = absint( get_option( 'cg_rl_gc_cursor', 0 ) );
+		$deleted        = 0;
+		$scanned        = 0;
+		$reached_end    = false;
 
-		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-		$option_names = $wpdb->get_col(
-			$wpdb->prepare(
-				"SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s LIMIT %d",
-				'cg\_rlb\_%',
-				$limit
-			)
-		);
+		while ( $deleted < $delete_budget && $scanned < $scan_budget ) {
+			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			$rows = $wpdb->get_results(
+				$wpdb->prepare(
+					"SELECT option_id, option_name FROM {$wpdb->options} WHERE option_id > %d AND option_name LIKE %s ORDER BY option_id ASC LIMIT %d",
+					$cursor,
+					'cg\_rlb\_%',
+					$batch_size
+				),
+				ARRAY_A
+			);
 
-		if ( ! is_array( $option_names ) || empty( $option_names ) ) {
-			return 0;
-		}
-
-		$deleted = 0;
-		foreach ( $option_names as $opt_name ) {
-			if ( ! is_string( $opt_name ) ) {
-				continue;
+			if ( ! is_array( $rows ) || empty( $rows ) ) {
+				$reached_end = true;
+				break;
 			}
-			if ( preg_match( '/_(\d+)$/', $opt_name, $m ) && (int) $m[1] < $cutoff_window ) {
-				if ( delete_option( $opt_name ) ) {
-					++$deleted;
+
+			foreach ( $rows as $row ) {
+				$cursor = (int) ( $row['option_id'] ?? $cursor );
+				++$scanned;
+				$opt_name = isset( $row['option_name'] ) ? (string) $row['option_name'] : '';
+				if ( '' === $opt_name ) {
+					continue;
+				}
+				if ( preg_match( '/_(\d+)$/', $opt_name, $m ) && (int) $m[1] < $cutoff_window ) {
+					if ( delete_option( $opt_name ) ) {
+						++$deleted;
+						if ( $deleted >= $delete_budget ) {
+							break;
+						}
+					}
 				}
 			}
+
+			if ( count( $rows ) < $batch_size ) {
+				$reached_end = true;
+				break;
+			}
 		}
+
+		// Reset cursor to 0 once a full pass completes; otherwise resume from the last scanned option_id.
+		update_option( 'cg_rl_gc_cursor', $reached_end ? 0 : $cursor, false );
 
 		return $deleted;
 	}
@@ -736,7 +788,7 @@ class Consent_Guard_Database {
 			$total = (int) $wpdb->get_var( $count_sql );
 		}
 
-		$query_sql    = "SELECT * FROM {$table} WHERE {$where_sql} ORDER BY id DESC LIMIT %d OFFSET %d";
+		$query_sql    = "SELECT * FROM {$table} WHERE {$where_sql} ORDER BY COALESCE(occurred_at, created_at) DESC, created_at DESC, id DESC LIMIT %d OFFSET %d";
 		$query_params = array_merge( $params, array( $per_page, $offset ) );
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 		$items = $wpdb->get_results( $wpdb->prepare( $query_sql, $query_params ), ARRAY_A );
