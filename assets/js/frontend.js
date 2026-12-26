@@ -1,0 +1,619 @@
+/**
+ * ConsentGuard Frontend Engine
+ * - Manages GDPR / CCPA consent cookies & UI
+ * - Unblocks gated <script> and <iframe> elements on consent
+ * - Syncs Google Consent Mode v2 (gtag / dataLayer)
+ * - Syncs WP Consent API (wp_set_consent)
+ * - Records anonymized consent choices to the REST audit log
+ */
+(function () {
+	'use strict';
+
+	var cfg = window.consentGuardConfig || {};
+	var CATEGORIES = ['necessary', 'preferences', 'analytics', 'marketing'];
+
+	var state = {
+		id: '',
+		version: cfg.consentVersion || '1.0',
+		categories: normalizeCategories(cfg.defaults || {}),
+		timestamp: 0,
+		action: '',
+		hasExplicitConsent: false
+	};
+
+	var sessionGrantedCategories = {};
+	var lastFocusedElement = null;
+
+	function normalizeCategories(input) {
+		return {
+			necessary: true,
+			preferences: !!input.preferences,
+			analytics: !!input.analytics,
+			marketing: !!input.marketing
+		};
+	}
+
+	function generateConsentId() {
+		var rand = '';
+		if (window.crypto && window.crypto.getRandomValues) {
+			var arr = new Uint8Array(8);
+			window.crypto.getRandomValues(arr);
+			for (var i = 0; i < arr.length; i++) {
+				rand += arr[i].toString(16).padStart(2, '0');
+			}
+		} else {
+			rand = Math.random().toString(36).substring(2, 12) + Math.random().toString(36).substring(2, 8);
+		}
+		return 'cg_' + Date.now().toString(36) + '_' + rand;
+	}
+
+	function readCookie(name) {
+		var prefix = name + '=';
+		var parts = document.cookie ? document.cookie.split(';') : [];
+		for (var i = 0; i < parts.length; i++) {
+			var part = parts[i].trim();
+			if (part.indexOf(prefix) === 0) {
+				try {
+					return JSON.parse(decodeURIComponent(part.substring(prefix.length)));
+				} catch (e) {
+					return null;
+				}
+			}
+		}
+		return null;
+	}
+
+	function writeCookie(name, payload, days) {
+		var expires = new Date(Date.now() + (days || 180) * 86400000).toUTCString();
+		var value = encodeURIComponent(JSON.stringify(payload));
+		var secure = window.location.protocol === 'https:' ? '; Secure' : '';
+		document.cookie = name + '=' + value + '; expires=' + expires + '; path=/; SameSite=Lax' + secure;
+	}
+
+	function syncGoogleConsentMode(categories, isUpdate) {
+		if (!cfg.gcmEnabled) {
+			return;
+		}
+		window.dataLayer = window.dataLayer || [];
+		if (typeof window.gtag !== 'function') {
+			window.gtag = function () {
+				window.dataLayer.push(arguments);
+			};
+		}
+
+		var payload = {
+			ad_storage: categories.marketing ? 'granted' : 'denied',
+			ad_user_data: categories.marketing ? 'granted' : 'denied',
+			ad_personalization: categories.marketing ? 'granted' : 'denied',
+			analytics_storage: categories.analytics ? 'granted' : 'denied',
+			functionality_storage: categories.preferences ? 'granted' : 'denied',
+			personalization_storage: categories.preferences ? 'granted' : 'denied',
+			security_storage: 'granted'
+		};
+
+		window.gtag('consent', 'update', payload);
+
+		if (cfg.gcmAdsRedaction) {
+			window.gtag('set', 'ads_data_redaction', !categories.marketing);
+		}
+
+		if (isUpdate && cfg.gcmPushEvent) {
+			window.dataLayer.push({
+				event: 'consent_guard_update',
+				consent_guard: {
+					necessary: true,
+					preferences: categories.preferences,
+					analytics: categories.analytics,
+					marketing: categories.marketing
+				}
+			});
+		}
+	}
+
+	function syncWpConsentApi(categories) {
+		if (!cfg.wpConsentApi || typeof window.wp_set_consent !== 'function') {
+			return;
+		}
+		window.wp_set_consent('functional', 'allow');
+		window.wp_set_consent('preferences', categories.preferences ? 'allow' : 'deny');
+		window.wp_set_consent('statistics', categories.analytics ? 'allow' : 'deny');
+		window.wp_set_consent('statistics-anonymous', categories.analytics ? 'allow' : 'deny');
+		window.wp_set_consent('marketing', categories.marketing ? 'allow' : 'deny');
+	}
+
+	function unblockScripts(categories) {
+		var scripts = document.querySelectorAll('script[type="text/plain"][data-consent-category]');
+		for (var i = 0; i < scripts.length; i++) {
+			var placeholder = scripts[i];
+			var cat = placeholder.getAttribute('data-consent-category');
+
+			if (!cat || !categories[cat] || placeholder.getAttribute('data-consent-executed') === 'true') {
+				continue;
+			}
+
+			placeholder.setAttribute('data-consent-executed', 'true');
+			var liveScript = document.createElement('script');
+
+			var originalType = placeholder.getAttribute('data-consent-original-type');
+			liveScript.type = originalType ? originalType : 'text/javascript';
+
+			for (var j = 0; j < placeholder.attributes.length; j++) {
+				var attr = placeholder.attributes[j];
+				if (
+					attr.name === 'type' ||
+					attr.name === 'data-consent-src' ||
+					attr.name === 'data-consent-category' ||
+					attr.name === 'data-consent-rule' ||
+					attr.name === 'data-consent-executed' ||
+					attr.name === 'data-consent-original-type'
+				) {
+					continue;
+				}
+				liveScript.setAttribute(attr.name, attr.value);
+			}
+
+			var src = placeholder.getAttribute('data-consent-src');
+			if (src) {
+				liveScript.async = false;
+				liveScript.src = src;
+			} else {
+				liveScript.textContent = placeholder.textContent;
+			}
+
+			if (placeholder.parentNode) {
+				placeholder.parentNode.insertBefore(liveScript, placeholder.nextSibling);
+			}
+		}
+	}
+
+	function syncIframes(categories) {
+		var iframes = document.querySelectorAll('iframe[data-consent-category][data-consent-src]');
+		for (var i = 0; i < iframes.length; i++) {
+			var iframe = iframes[i];
+			var cat = iframe.getAttribute('data-consent-category');
+			var src = iframe.getAttribute('data-consent-src');
+			var placeholderId = iframe.getAttribute('data-cg-placeholder-id');
+			var existingPlaceholder = placeholderId ? document.getElementById(placeholderId) : null;
+
+			if (categories[cat]) {
+				if (iframe.getAttribute('src') !== src) {
+					iframe.setAttribute('src', src);
+				}
+				iframe.style.display = '';
+				if (existingPlaceholder && existingPlaceholder.parentNode) {
+					existingPlaceholder.parentNode.removeChild(existingPlaceholder);
+					iframe.removeAttribute('data-cg-placeholder-id');
+				}
+			} else {
+				if (iframe.getAttribute('src') !== 'about:blank') {
+					iframe.setAttribute('src', 'about:blank');
+				}
+				iframe.style.display = 'none';
+				if (!existingPlaceholder && iframe.parentNode) {
+					var pid = 'cg-iframe-ph-' + i + '-' + Math.random().toString(36).slice(2, 7);
+					iframe.setAttribute('data-cg-placeholder-id', pid);
+
+					var catLabel = (cfg.categoryLabels && cfg.categoryLabels[cat]) ? cfg.categoryLabels[cat] : cat;
+					var noticeText = ((cfg.i18n && cfg.i18n.blockedNotice) || 'This content requires %s cookies.').replace('%s', catLabel);
+					var btnText = ((cfg.i18n && cfg.i18n.enableCategoryBtn) || 'Accept %s Cookies').replace('%s', catLabel);
+
+					var box = document.createElement('div');
+					box.id = pid;
+					box.className = 'cg-iframe-placeholder';
+
+					var p = document.createElement('p');
+					p.textContent = noticeText;
+
+					var btn = document.createElement('button');
+					btn.type = 'button';
+					btn.className = 'cg-btn cg-btn-primary';
+					btn.textContent = btnText;
+					btn.setAttribute('data-cg-enable-category', cat);
+
+					box.appendChild(p);
+					box.appendChild(btn);
+					iframe.parentNode.insertBefore(box, iframe);
+				}
+			}
+		}
+	}
+
+	function sendAuditLog(payload) {
+		if (!cfg.auditLogEnabled || !cfg.restLogUrl) {
+			return Promise.resolve();
+		}
+
+		var body = JSON.stringify({
+			consent_id: payload.id,
+			consent_version: payload.version,
+			action: payload.action,
+			categories: payload.categories,
+			page_url: window.location.href.slice(0, 500)
+		});
+
+		return fetch(cfg.restLogUrl, {
+			method: 'POST',
+			headers: {
+				'Content-Type': 'application/json'
+			},
+			body: body,
+			keepalive: true,
+			credentials: 'same-origin'
+		}).catch(function () {
+			// Non-blocking audit logging; ignore transient network errors.
+		});
+	}
+
+	function dispatchConsentEvent() {
+		var detail = {
+			id: state.id,
+			version: state.version,
+			action: state.action,
+			categories: normalizeCategories(state.categories),
+			timestamp: state.timestamp
+		};
+
+		try {
+			var evt = new CustomEvent('consentGuardUpdated', { detail: detail });
+			window.dispatchEvent(evt);
+			document.dispatchEvent(evt);
+		} catch (e) {
+			// Fallback ignored for legacy environments.
+		}
+	}
+
+	function applyConsent(categories, isUserAction) {
+		state.categories = normalizeCategories(categories);
+
+		for (var i = 0; i < CATEGORIES.length; i++) {
+			var cat = CATEGORIES[i];
+			if (state.categories[cat]) {
+				sessionGrantedCategories[cat] = true;
+			}
+		}
+
+		syncGoogleConsentMode(state.categories, isUserAction);
+		syncWpConsentApi(state.categories);
+		unblockScripts(state.categories);
+		syncIframes(state.categories);
+		syncModalCheckboxes();
+		renderStatusWidgets();
+		dispatchConsentEvent();
+	}
+
+	function saveConsent(newCategories, action) {
+		var normalized = normalizeCategories(newCategories);
+		var revoked = false;
+
+		for (var i = 0; i < CATEGORIES.length; i++) {
+			var cat = CATEGORIES[i];
+			if (cat !== 'necessary' && sessionGrantedCategories[cat] && !normalized[cat]) {
+				revoked = true;
+			}
+		}
+
+		if (!state.id) {
+			state.id = generateConsentId();
+		}
+
+		state.version = cfg.consentVersion || '1.0';
+		state.timestamp = Math.floor(Date.now() / 1000);
+		state.action = action || 'custom';
+		state.hasExplicitConsent = true;
+
+		var cookiePayload = {
+			id: state.id,
+			version: state.version,
+			action: state.action,
+			categories: normalized,
+			timestamp: state.timestamp
+		};
+
+		writeCookie(cfg.cookieName || 'consent_guard_consent', cookiePayload, cfg.cookieExpiryDays || 180);
+		applyConsent(normalized, true);
+		hideBanner();
+		closeModal();
+
+		var logPromise = sendAuditLog(cookiePayload);
+
+		if (action === 'do_not_sell' && cfg.i18n && cfg.i18n.doNotSellConfirmed) {
+			showToast(cfg.i18n.doNotSellConfirmed);
+		}
+
+		if (revoked && cfg.reloadOnRevoke) {
+			var reloaded = false;
+			var doReload = function () {
+				if (!reloaded) {
+					reloaded = true;
+					window.location.reload();
+				}
+			};
+			setTimeout(doReload, 1500);
+			if (logPromise && typeof logPromise.then === 'function') {
+				logPromise.then(doReload, doReload);
+			} else {
+				doReload();
+			}
+		}
+	}
+
+	/* --- UI Controllers --- */
+
+	function getEl(id) {
+		return document.getElementById(id);
+	}
+
+	function showBanner() {
+		var banner = getEl('cg-banner');
+		var backdrop = getEl('cg-banner-backdrop');
+		var reopenBtn = getEl('cg-reopen-btn');
+		if (banner) {
+			banner.hidden = false;
+		}
+		if (backdrop) {
+			backdrop.hidden = false;
+		}
+		if (reopenBtn) {
+			reopenBtn.hidden = true;
+		}
+	}
+
+	function hideBanner() {
+		var banner = getEl('cg-banner');
+		var backdrop = getEl('cg-banner-backdrop');
+		var reopenBtn = getEl('cg-reopen-btn');
+		if (banner) {
+			banner.hidden = true;
+		}
+		if (backdrop) {
+			backdrop.hidden = true;
+		}
+		if (reopenBtn) {
+			reopenBtn.hidden = false;
+		}
+	}
+
+	function syncModalCheckboxes() {
+		var inputs = document.querySelectorAll('#cg-modal input[data-cg-category]');
+		for (var i = 0; i < inputs.length; i++) {
+			var cat = inputs[i].getAttribute('data-cg-category');
+			if (cat === 'necessary') {
+				inputs[i].checked = true;
+			} else {
+				inputs[i].checked = !!state.categories[cat];
+			}
+		}
+
+		var meta = getEl('cg-modal-meta');
+		if (meta) {
+			if (state.hasExplicitConsent && state.id) {
+				var dateStr = state.timestamp ? new Date(state.timestamp * 1000).toLocaleString() : '';
+				meta.textContent =
+					((cfg.i18n && cfg.i18n.consentId) || 'Consent ID') +
+					': ' +
+					state.id +
+					(dateStr ? '  |  ' + ((cfg.i18n && cfg.i18n.lastUpdated) || 'Last Updated') + ': ' + dateStr : '');
+				meta.hidden = false;
+			} else {
+				meta.hidden = true;
+			}
+		}
+	}
+
+	function openModal() {
+		lastFocusedElement = document.activeElement;
+		syncModalCheckboxes();
+		var modal = getEl('cg-modal');
+		var backdrop = getEl('cg-modal-backdrop');
+		if (backdrop) {
+			backdrop.hidden = false;
+		}
+		if (modal) {
+			modal.hidden = false;
+			var closeBtn = modal.querySelector('[data-cg-close-modal]');
+			if (closeBtn) {
+				closeBtn.focus();
+			}
+		}
+	}
+
+	function closeModal() {
+		var modal = getEl('cg-modal');
+		var backdrop = getEl('cg-modal-backdrop');
+		if (modal) {
+			modal.hidden = true;
+		}
+		if (backdrop) {
+			backdrop.hidden = true;
+		}
+		if (lastFocusedElement && typeof lastFocusedElement.focus === 'function' && document.contains(lastFocusedElement)) {
+			lastFocusedElement.focus();
+		}
+		lastFocusedElement = null;
+	}
+
+	var toastTimer = null;
+	function showToast(message) {
+		var toast = getEl('cg-toast');
+		if (!toast) {
+			return;
+		}
+		toast.textContent = message;
+		toast.hidden = false;
+		if (toastTimer) {
+			clearTimeout(toastTimer);
+		}
+		toastTimer = setTimeout(function () {
+			toast.hidden = true;
+		}, 4000);
+	}
+
+	function renderStatusWidgets() {
+		var widgets = document.querySelectorAll('[data-cg-status-widget]');
+		if (!widgets.length) {
+			return;
+		}
+
+		var i18n = cfg.i18n || {};
+		var labels = cfg.categoryLabels || {};
+
+		for (var i = 0; i < widgets.length; i++) {
+			var el = widgets[i];
+			el.innerHTML = '';
+
+			var heading = document.createElement('p');
+			heading.style.margin = '0 0 8px';
+			heading.style.fontWeight = '600';
+
+			if (state.hasExplicitConsent && state.id) {
+				heading.textContent = (i18n.consentId || 'Consent ID') + ': ' + state.id;
+			} else {
+				heading.textContent = i18n.noConsentRecorded || 'No explicit consent choice recorded yet.';
+			}
+			el.appendChild(heading);
+
+			var ul = document.createElement('ul');
+			for (var c = 0; c < CATEGORIES.length; c++) {
+				var cat = CATEGORIES[c];
+				var li = document.createElement('li');
+				var statusText = cat === 'necessary'
+					? (i18n.alwaysActive || 'Always Active')
+					: (state.categories[cat] ? (i18n.allowed || 'Allowed') : (i18n.denied || 'Denied'));
+				li.textContent = (labels[cat] || cat) + ': ' + statusText;
+				ul.appendChild(li);
+			}
+			el.appendChild(ul);
+
+			var btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'cg-shortcode-btn';
+			btn.setAttribute('data-cg-open-modal', '');
+			btn.textContent = i18n.changePreferences || 'Change Cookie Preferences';
+			el.appendChild(btn);
+		}
+	}
+
+	function bindEvents() {
+		document.addEventListener('click', function (e) {
+			var target = e.target.closest('[data-cg-accept-all], [data-cg-reject-all], [data-cg-open-modal], [data-cg-close-modal], [data-cg-save-prefs], [data-cg-do-not-sell], [data-cg-enable-category]');
+			if (!target) {
+				return;
+			}
+
+			if (target.hasAttribute('data-cg-accept-all')) {
+				saveConsent({ necessary: true, preferences: true, analytics: true, marketing: true }, 'accept_all');
+			} else if (target.hasAttribute('data-cg-reject-all')) {
+				saveConsent({ necessary: true, preferences: false, analytics: false, marketing: false }, 'reject_all');
+			} else if (target.hasAttribute('data-cg-open-modal')) {
+				openModal();
+			} else if (target.hasAttribute('data-cg-close-modal')) {
+				closeModal();
+			} else if (target.hasAttribute('data-cg-save-prefs')) {
+				var updated = { necessary: true, preferences: false, analytics: false, marketing: false };
+				var inputs = document.querySelectorAll('#cg-modal input[data-cg-category]');
+				for (var i = 0; i < inputs.length; i++) {
+					var cat = inputs[i].getAttribute('data-cg-category');
+					if (cat && cat !== 'necessary') {
+						updated[cat] = !!inputs[i].checked;
+					}
+				}
+				saveConsent(updated, 'custom');
+			} else if (target.hasAttribute('data-cg-do-not-sell')) {
+				var dnsCats = normalizeCategories(state.categories);
+				dnsCats.marketing = false;
+				saveConsent(dnsCats, 'do_not_sell');
+			} else if (target.hasAttribute('data-cg-enable-category')) {
+				var enableCat = target.getAttribute('data-cg-enable-category');
+				if (enableCat && CATEGORIES.indexOf(enableCat) !== -1) {
+					var next = normalizeCategories(state.categories);
+					next[enableCat] = true;
+					saveConsent(next, 'custom');
+				}
+			}
+		});
+
+		var modalBackdrop = getEl('cg-modal-backdrop');
+		if (modalBackdrop) {
+			modalBackdrop.addEventListener('click', closeModal);
+		}
+
+		document.addEventListener('keydown', function (e) {
+			if (e.key === 'Escape') {
+				var modal = getEl('cg-modal');
+				if (modal && !modal.hidden) {
+					closeModal();
+				}
+			}
+		});
+	}
+
+	function init() {
+		var saved = readCookie(cfg.cookieName || 'consent_guard_consent');
+		var gpcEnabled = !!(cfg.respectGpc && navigator.globalPrivacyControl === true);
+
+		if (saved && saved.version === (cfg.consentVersion || '1.0') && saved.categories) {
+			state.id = saved.id || generateConsentId();
+			state.version = saved.version;
+			state.timestamp = saved.timestamp || 0;
+			state.action = saved.action || 'custom';
+			state.hasExplicitConsent = true;
+			applyConsent(saved.categories, false);
+			hideBanner();
+		} else {
+			var initial = normalizeCategories(cfg.defaults || {});
+			if (gpcEnabled) {
+				initial.marketing = false;
+			}
+			applyConsent(initial, false);
+
+			// In CCPA-only mode with GPC signal, automatically record opt-out without nagging.
+			if (cfg.complianceMode === 'ccpa' && gpcEnabled) {
+				saveConsent(initial, 'gpc_opt_out');
+			} else {
+				showBanner();
+			}
+		}
+
+		bindEvents();
+	}
+
+	// Public JS API for site developers.
+	window.ConsentGuard = {
+		getConsent: function () {
+			return {
+				id: state.id,
+				version: state.version,
+				hasExplicitConsent: state.hasExplicitConsent,
+				categories: normalizeCategories(state.categories)
+			};
+		},
+		hasConsent: function (category) {
+			if (category === 'necessary') {
+				return true;
+			}
+			return !!state.categories[category];
+		},
+		openModal: openModal,
+		closeModal: closeModal,
+		acceptAll: function () {
+			saveConsent({ necessary: true, preferences: true, analytics: true, marketing: true }, 'accept_all');
+		},
+		rejectAll: function () {
+			saveConsent({ necessary: true, preferences: false, analytics: false, marketing: false }, 'reject_all');
+		},
+		doNotSell: function () {
+			var next = normalizeCategories(state.categories);
+			next.marketing = false;
+			saveConsent(next, 'do_not_sell');
+		},
+		savePreferences: function (categories, action) {
+			saveConsent(categories || {}, action || 'custom');
+		}
+	};
+
+	if (document.readyState === 'loading') {
+		document.addEventListener('DOMContentLoaded', init);
+	} else {
+		init();
+	}
+})();

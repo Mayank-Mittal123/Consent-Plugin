@@ -1,0 +1,44 @@
+<?php
+/**
+ * Uninstall routine for ConsentGuard.
+ *
+ * Runs only when the plugin is deleted from WordPress Admin.
+ *
+ * @package ConsentGuard
+ */
+
+if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
+	exit;
+}
+
+/**
+ * Clean up ConsentGuard data for the current site if opted in.
+ *
+ * @return void
+ */
+function consent_guard_uninstall_single_site() {
+	$options = get_option( 'consent_guard_settings', array() );
+
+	if ( ! empty( $options['delete_data_on_uninstall'] ) ) {
+		global $wpdb;
+
+		$table_name = $wpdb->prefix . 'cg_consent_logs';
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$wpdb->query( "DROP TABLE IF EXISTS `{$table_name}`" );
+
+		delete_option( 'consent_guard_settings' );
+		delete_option( 'consent_guard_db_version' );
+		delete_option( 'consent_guard_salt' );
+	}
+}
+
+if ( is_multisite() ) {
+	$site_ids = get_sites( array( 'fields' => 'ids' ) );
+	foreach ( $site_ids as $site_id ) {
+		switch_to_blog( (int) $site_id );
+		consent_guard_uninstall_single_site();
+		restore_current_blog();
+	}
+} else {
+	consent_guard_uninstall_single_site();
+}
