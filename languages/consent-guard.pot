@@ -2,635 +2,667 @@
 # This file is distributed under the GPL-2.0-or-later.
 msgid ""
 msgstr ""
-"Project-Id-Version: ConsentGuard 1.0.7\n"
+"Project-Id-Version: ConsentGuard 1.0.8\n"
 "Report-Msgid-Bugs-To: https://github.com/Mayank-Mittal123/Consent-Plugin/issues\n"
-"POT-Creation-Date: 2026-12-26 07:50+0000\n"
+"POT-Creation-Date: 2026-12-26 08:10+0000\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "X-Domain: consent-guard\n"
 
-#: includes/class-admin.php:44
 #: includes/class-admin.php:45
-#: includes/class-admin.php:286
+#: includes/class-admin.php:46
+#: includes/class-admin.php:331
 msgid "ConsentGuard"
 msgstr ""
 
-#: includes/class-admin.php:81
+#: includes/class-admin.php:82
 msgid "Settings"
 msgstr ""
 
-#: includes/class-admin.php:119
+#: includes/class-admin.php:120
 msgid "e.g. Intercom"
 msgstr ""
 
-#: includes/class-admin.php:120
+#: includes/class-admin.php:121
 msgid "widget.intercom.io"
 msgstr ""
 
-#: includes/class-admin.php:121
-#: includes/class-admin.php:758
+#: includes/class-admin.php:122
+#: includes/class-admin.php:836
 msgid "Script URL / Inline"
 msgstr ""
 
-#: includes/class-admin.php:122
-#: includes/class-admin.php:759
+#: includes/class-admin.php:123
+#: includes/class-admin.php:837
 msgid "WP Script Handle"
 msgstr ""
 
-#: includes/class-admin.php:123
-#: includes/class-admin.php:760
+#: includes/class-admin.php:124
+#: includes/class-admin.php:838
 msgid "Iframe Embed URL"
 msgstr ""
 
-#: includes/class-admin.php:124
-#: includes/class-admin.php:765
+#: includes/class-admin.php:125
+#: includes/class-admin.php:843
 #: includes/class-settings.php:203
 msgid "Preferences"
 msgstr ""
 
-#: includes/class-admin.php:125
-#: includes/class-admin.php:766
+#: includes/class-admin.php:126
+#: includes/class-admin.php:844
 #: includes/class-settings.php:205
 msgid "Analytics"
 msgstr ""
 
-#: includes/class-admin.php:126
-#: includes/class-admin.php:767
+#: includes/class-admin.php:127
+#: includes/class-admin.php:845
 #: includes/class-settings.php:207
 msgid "Marketing"
 msgstr ""
 
-#: includes/class-admin.php:127
-#: includes/class-admin.php:771
+#: includes/class-admin.php:128
+#: includes/class-admin.php:849
 msgid "Delete"
 msgstr ""
 
-#: includes/class-admin.php:140
-#: includes/class-admin.php:159
-#: includes/class-admin.php:203
-#: includes/class-admin.php:232
+#: includes/class-admin.php:141
+#: includes/class-admin.php:160
+#: includes/class-admin.php:204
+#: includes/class-admin.php:233
+#: includes/class-admin.php:264
 msgid "Unauthorized access."
 msgstr ""
 
-#: includes/class-admin.php:162
-#: includes/class-admin.php:206
-#: includes/class-admin.php:235
+#: includes/class-admin.php:163
+#: includes/class-admin.php:207
+#: includes/class-admin.php:236
+#: includes/class-admin.php:267
 msgid "Invalid request method."
 msgstr ""
 
-#: includes/class-admin.php:267
+#: includes/class-admin.php:312
 msgid "General & Compliance"
 msgstr ""
 
-#: includes/class-admin.php:268
+#: includes/class-admin.php:313
 msgid "Appearance & Text"
 msgstr ""
 
-#: includes/class-admin.php:269
+#: includes/class-admin.php:314
 msgid "Script Blocking"
 msgstr ""
 
-#: includes/class-admin.php:270
+#: includes/class-admin.php:315
 msgid "Integrations & Audit"
 msgstr ""
 
-#: includes/class-admin.php:271
+#: includes/class-admin.php:316
 msgid "Consent Log"
 msgstr ""
 
-#: includes/class-admin.php:290
+#: includes/class-admin.php:335
 msgid "GDPR & CCPA cookie consent management, prior script blocking, Google Consent Mode v2, WP Consent API, and anonymized audit logging."
 msgstr ""
 
-#: includes/class-admin.php:296
+#: includes/class-admin.php:341
 msgid "ConsentGuard settings tabs"
 msgstr ""
 
-#: includes/class-admin.php:328
+#: includes/class-admin.php:373
 msgid "Save Changes"
 msgstr ""
 
-#: includes/class-admin.php:332
+#: includes/class-admin.php:377
 msgid "Restore default blocking rules? Custom rules will be replaced."
 msgstr ""
 
-#: includes/class-admin.php:362
+#: includes/class-admin.php:404
 #, php-format
 msgid "Expired consent logs purged (%d records removed)."
 msgstr ""
 
-#: includes/class-admin.php:365
+#: includes/class-admin.php:407
 msgid "Failed to purge expired consent logs due to a database error. Check database permissions and error logs."
 msgstr ""
 
-#: includes/class-admin.php:367
+#: includes/class-admin.php:409
 msgid "All consent audit logs have been cleared."
 msgstr ""
 
-#: includes/class-admin.php:369
+#: includes/class-admin.php:411
 msgid "Failed to clear consent audit logs due to a database error. Check database permissions and error logs."
 msgstr ""
 
-#: includes/class-admin.php:371
+#: includes/class-admin.php:413
 msgid "Default script blocking rules have been restored."
 msgstr ""
 
-#: includes/class-admin.php:386
-msgid "Compliance & Banner Behavior"
-msgstr ""
-
-#: includes/class-admin.php:389
-msgid "Enable ConsentGuard"
-msgstr ""
-
-#: includes/class-admin.php:393
-msgid "Show consent banner, enforce script blocking, and activate integrations on the frontend."
-msgstr ""
-
-#: includes/class-admin.php:398
-msgid "Compliance Framework"
-msgstr ""
-
-#: includes/class-admin.php:402
-msgid "GDPR + CCPA (Dual Mode — Opt-in + Do Not Sell)"
-msgstr ""
-
-#: includes/class-admin.php:405
-msgid "GDPR / ePrivacy (Strict Opt-in)"
-msgstr ""
-
-#: includes/class-admin.php:408
-msgid "CCPA / CPRA (Opt-out / Do Not Sell or Share)"
-msgstr ""
-
-#: includes/class-admin.php:412
-msgid "In GDPR and Dual modes, non-essential categories default to denied until the visitor opts in. Dual mode also displays the CCPA \"Do Not Sell or Share\" control."
-msgstr ""
-
-#: includes/class-admin.php:417
-msgid "Global Privacy Control (GPC)"
+#: includes/class-admin.php:418
+#, php-format
+msgid "Historical audit log URLs sanitized (%d records updated)."
 msgstr ""
 
 #: includes/class-admin.php:421
-msgid "Automatically honor browser Global Privacy Control (navigator.globalPrivacyControl) signals for Marketing opt-out (CPRA)."
+msgid "Failed to sanitize historical audit log URLs due to a database error."
 msgstr ""
 
-#: includes/class-admin.php:426
-msgid "Consent Policy Version"
+#: includes/class-admin.php:431
+msgid "Floating Cookie Settings button is currently disabled. Ensure visitors have a visible [consent_guard_settings] link in your footer or enable the reopen button in General & Compliance."
 msgstr ""
 
-#: includes/class-admin.php:430
-msgid "Increment this value (e.g. 1.0 → 1.1) whenever your privacy policy changes to re-prompt existing visitors for fresh consent."
+#: includes/class-admin.php:434
+msgid "Reload on consent withdrawal is currently disabled. Enabling it ensures already-loaded third-party tracking runtimes stop completely when consent is revoked."
 msgstr ""
 
-#: includes/class-admin.php:435
-msgid "Consent Cookie Name"
+#: includes/class-admin.php:438
+msgid "ConsentGuard Configuration & Upgrade Checklist:"
 msgstr ""
 
-#: includes/class-admin.php:441
-msgid "Consent Expiry (Days)"
+#: includes/class-admin.php:443
+#, php-format
+msgid "%d historical audit log record(s) still contain URL query strings, fragments, or credentials from an earlier version."
 msgstr ""
 
-#: includes/class-admin.php:444
-msgid "Recommended: 180 to 365 days."
+#: includes/class-admin.php:447
+msgid "Sanitize Historical URLs Now"
 msgstr ""
 
-#: includes/class-admin.php:448
-msgid "Reload on Consent Revocation"
+#: includes/class-admin.php:464
+msgid "Compliance & Banner Behavior"
 msgstr ""
 
-#: includes/class-admin.php:452
-msgid "Reload the page when a visitor revokes a previously granted category so already-loaded third-party scripts stop running."
+#: includes/class-admin.php:467
+msgid "Enable ConsentGuard"
 msgstr ""
 
-#: includes/class-admin.php:457
-msgid "Floating Reopen Button"
+#: includes/class-admin.php:471
+msgid "Show consent banner, enforce script blocking, and activate integrations on the frontend."
 msgstr ""
 
-#: includes/class-admin.php:461
-msgid "Display a persistent floating button after consent is saved so visitors can reopen preferences at any time."
+#: includes/class-admin.php:476
+msgid "Compliance Framework"
 msgstr ""
 
-#: includes/class-admin.php:466
-msgid "Reopen Button Position"
+#: includes/class-admin.php:480
+msgid "GDPR + CCPA (Dual Mode — Opt-in + Do Not Sell)"
 msgstr ""
 
-#: includes/class-admin.php:469
-msgid "Bottom Left"
+#: includes/class-admin.php:483
+msgid "GDPR / ePrivacy (Strict Opt-in)"
 msgstr ""
 
-#: includes/class-admin.php:470
-msgid "Bottom Right"
+#: includes/class-admin.php:486
+msgid "CCPA / CPRA (Opt-out / Do Not Sell or Share)"
 msgstr ""
 
-#: includes/class-admin.php:475
-msgid "Reopen Button Label"
-msgstr ""
-
-#: includes/class-admin.php:484
-msgid "Privacy Policy & Cleanup"
-msgstr ""
-
-#: includes/class-admin.php:487
-msgid "Privacy Policy URL"
+#: includes/class-admin.php:490
+msgid "In GDPR and Dual modes, non-essential categories default to denied until the visitor opts in. Dual mode also displays the CCPA \"Do Not Sell or Share\" control."
 msgstr ""
 
 #: includes/class-admin.php:495
+msgid "Global Privacy Control (GPC)"
+msgstr ""
+
+#: includes/class-admin.php:499
+msgid "Automatically honor browser Global Privacy Control (navigator.globalPrivacyControl) signals for Marketing opt-out (CPRA)."
+msgstr ""
+
+#: includes/class-admin.php:504
+msgid "Consent Policy Version"
+msgstr ""
+
+#: includes/class-admin.php:508
+msgid "Increment this value (e.g. 1.0 → 1.1) whenever your privacy policy changes to re-prompt existing visitors for fresh consent."
+msgstr ""
+
+#: includes/class-admin.php:513
+msgid "Consent Cookie Name"
+msgstr ""
+
+#: includes/class-admin.php:519
+msgid "Consent Expiry (Days)"
+msgstr ""
+
+#: includes/class-admin.php:522
+msgid "Recommended: 180 to 365 days."
+msgstr ""
+
+#: includes/class-admin.php:526
+msgid "Reload on Consent Revocation"
+msgstr ""
+
+#: includes/class-admin.php:530
+msgid "Reload the page when a visitor revokes a previously granted category so already-loaded third-party scripts stop running."
+msgstr ""
+
+#: includes/class-admin.php:535
+msgid "Floating Reopen Button"
+msgstr ""
+
+#: includes/class-admin.php:539
+msgid "Display a persistent floating button after consent is saved so visitors can reopen preferences at any time."
+msgstr ""
+
+#: includes/class-admin.php:544
+msgid "Reopen Button Position"
+msgstr ""
+
+#: includes/class-admin.php:547
+msgid "Bottom Left"
+msgstr ""
+
+#: includes/class-admin.php:548
+msgid "Bottom Right"
+msgstr ""
+
+#: includes/class-admin.php:553
+msgid "Reopen Button Label"
+msgstr ""
+
+#: includes/class-admin.php:562
+msgid "Privacy Policy & Cleanup"
+msgstr ""
+
+#: includes/class-admin.php:565
+msgid "Privacy Policy URL"
+msgstr ""
+
+#: includes/class-admin.php:573
 #, php-format
 msgid "Leave empty to use WordPress Privacy Policy page: %s"
 msgstr ""
 
-#: includes/class-admin.php:499
+#: includes/class-admin.php:577
 msgid "Leave empty to auto-detect from Settings > Privacy."
 msgstr ""
 
-#: includes/class-admin.php:506
+#: includes/class-admin.php:584
 msgid "Privacy Policy Link Text"
 msgstr ""
 
-#: includes/class-admin.php:512
+#: includes/class-admin.php:590
 msgid "Uninstall Cleanup"
 msgstr ""
 
-#: includes/class-admin.php:516
+#: includes/class-admin.php:594
 msgid "Delete all plugin settings and the consent audit log database table when the plugin is uninstalled."
 msgstr ""
 
-#: includes/class-admin.php:524
+#: includes/class-admin.php:602
 msgid "Available Shortcodes"
 msgstr ""
 
-#: includes/class-admin.php:526
+#: includes/class-admin.php:604
 msgid "Opens the cookie preferences modal from any footer, page, or widget."
 msgstr ""
 
-#: includes/class-admin.php:527
+#: includes/class-admin.php:605
 msgid "CCPA opt-out button that disables marketing tracking immediately."
 msgstr ""
 
-#: includes/class-admin.php:528
+#: includes/class-admin.php:606
 msgid "Displays the visitor’s current Consent ID and category states (great for Privacy Policy pages)."
 msgstr ""
 
-#: includes/class-admin.php:544
+#: includes/class-admin.php:622
 msgid "Live Banner Preview"
 msgstr ""
 
-#: includes/class-admin.php:572
+#: includes/class-admin.php:650
 msgid "Layout & Colors"
 msgstr ""
 
-#: includes/class-admin.php:575
+#: includes/class-admin.php:653
 msgid "Banner Position"
 msgstr ""
 
-#: includes/class-admin.php:578
+#: includes/class-admin.php:656
 msgid "Bottom Full-Width Bar"
 msgstr ""
 
-#: includes/class-admin.php:579
+#: includes/class-admin.php:657
 msgid "Top Full-Width Bar"
 msgstr ""
 
-#: includes/class-admin.php:580
+#: includes/class-admin.php:658
 msgid "Bottom-Left Floating Card"
 msgstr ""
 
-#: includes/class-admin.php:581
+#: includes/class-admin.php:659
 msgid "Bottom-Right Floating Card"
 msgstr ""
 
-#: includes/class-admin.php:582
+#: includes/class-admin.php:660
 msgid "Centered Modal Overlay"
 msgstr ""
 
-#: includes/class-admin.php:587
+#: includes/class-admin.php:665
 msgid "Theme Colors"
 msgstr ""
 
-#: includes/class-admin.php:591
+#: includes/class-admin.php:669
 msgid "Background"
 msgstr ""
 
-#: includes/class-admin.php:595
+#: includes/class-admin.php:673
 msgid "Text"
 msgstr ""
 
-#: includes/class-admin.php:599
+#: includes/class-admin.php:677
 msgid "Accent / Link"
 msgstr ""
 
-#: includes/class-admin.php:603
+#: includes/class-admin.php:681
 msgid "Primary Button Bg"
 msgstr ""
 
-#: includes/class-admin.php:607
+#: includes/class-admin.php:685
 msgid "Primary Button Text"
 msgstr ""
 
-#: includes/class-admin.php:611
+#: includes/class-admin.php:689
 msgid "Secondary Button Bg"
 msgstr ""
 
-#: includes/class-admin.php:615
+#: includes/class-admin.php:693
 msgid "Secondary Button Text"
 msgstr ""
 
-#: includes/class-admin.php:622
+#: includes/class-admin.php:700
 msgid "Border Radius (px)"
 msgstr ""
 
-#: includes/class-admin.php:631
+#: includes/class-admin.php:709
 msgid "Banner Copy & Buttons"
 msgstr ""
 
-#: includes/class-admin.php:634
+#: includes/class-admin.php:712
 msgid "Banner Title"
 msgstr ""
 
-#: includes/class-admin.php:638
+#: includes/class-admin.php:716
 msgid "Banner Message"
 msgstr ""
 
-#: includes/class-admin.php:642
+#: includes/class-admin.php:720
 msgid "Accept All Button"
 msgstr ""
 
-#: includes/class-admin.php:646
+#: includes/class-admin.php:724
 msgid "Reject All Button"
 msgstr ""
 
-#: includes/class-admin.php:650
+#: includes/class-admin.php:728
 msgid "Customize Button"
 msgstr ""
 
-#: includes/class-admin.php:654
+#: includes/class-admin.php:732
 msgid "Save Preferences Button"
 msgstr ""
 
-#: includes/class-admin.php:658
+#: includes/class-admin.php:736
 msgid "CCPA Opt-Out Link Text"
 msgstr ""
 
-#: includes/class-admin.php:665
+#: includes/class-admin.php:743
 msgid "Consent Category Descriptions"
 msgstr ""
 
-#: includes/class-admin.php:692
+#: includes/class-admin.php:770
 msgid "Prior Script & Iframe Blocking"
 msgstr ""
 
-#: includes/class-admin.php:695
+#: includes/class-admin.php:773
 msgid "Enable Script Blocking"
 msgstr ""
 
-#: includes/class-admin.php:699
+#: includes/class-admin.php:777
 msgid "Block matching third-party scripts and iframes until the visitor grants consent for their category."
 msgstr ""
 
-#: includes/class-admin.php:704
+#: includes/class-admin.php:782
 msgid "Scan Inline & Hardcoded HTML"
 msgstr ""
 
-#: includes/class-admin.php:708
+#: includes/class-admin.php:786
 msgid "Use an output buffer to detect and block hardcoded <script> and <iframe> snippets added by themes or header/footer plugins (compatible with full-page caching)."
 msgstr ""
 
-#: includes/class-admin.php:717
+#: includes/class-admin.php:795
 msgid "Blocking Rules"
 msgstr ""
 
-#: includes/class-admin.php:720
+#: includes/class-admin.php:798
 msgid "Add Custom Rule"
 msgstr ""
 
-#: includes/class-admin.php:723
+#: includes/class-admin.php:801
 msgid "Restore Defaults"
 msgstr ""
 
-#: includes/class-admin.php:729
+#: includes/class-admin.php:807
 msgid "Enter comma-separated URL fragments, inline snippets, or WordPress script handles. Tip: For Advanced Google Consent Mode v2 (cookieless pings before consent), disable the Google Analytics / GA4 rule while keeping Google Consent Mode v2 enabled in the Integrations tab."
 msgstr ""
 
-#: includes/class-admin.php:735
+#: includes/class-admin.php:813
 msgid "Active"
 msgstr ""
 
-#: includes/class-admin.php:736
+#: includes/class-admin.php:814
 msgid "Service / Label"
 msgstr ""
 
-#: includes/class-admin.php:737
+#: includes/class-admin.php:815
 msgid "Match Patterns (comma-separated)"
 msgstr ""
 
-#: includes/class-admin.php:738
+#: includes/class-admin.php:816
 msgid "Target Type"
 msgstr ""
 
-#: includes/class-admin.php:739
+#: includes/class-admin.php:817
 msgid "Category"
 msgstr ""
 
-#: includes/class-admin.php:740
+#: includes/class-admin.php:818
 msgid "Remove"
 msgstr ""
 
-#: includes/class-admin.php:779
+#: includes/class-admin.php:857
 msgid "Developer Markup:"
 msgstr ""
 
-#: includes/class-admin.php:780
+#: includes/class-admin.php:858
 msgid "You can also manually gate any custom script without a rule by writing:"
 msgstr ""
 
-#: includes/class-admin.php:798
+#: includes/class-admin.php:876
 msgid "Google Consent Mode v2"
 msgstr ""
 
-#: includes/class-admin.php:801
+#: includes/class-admin.php:879
 msgid "Enable Consent Mode v2"
 msgstr ""
 
-#: includes/class-admin.php:805
+#: includes/class-admin.php:883
 msgid "Emit default gtag consent signals in <head> (priority 1) and send live gtag(\"consent\", \"update\", ...) calls when visitors update preferences."
 msgstr ""
 
-#: includes/class-admin.php:810
+#: includes/class-admin.php:888
 msgid "Wait for Update (ms)"
 msgstr ""
 
-#: includes/class-admin.php:813
+#: includes/class-admin.php:891
 msgid "Milliseconds Google tags wait for consent signals before firing (default: 500ms)."
 msgstr ""
 
-#: includes/class-admin.php:817
+#: includes/class-admin.php:895
 msgid "Ads Data Redaction"
 msgstr ""
 
-#: includes/class-admin.php:821
+#: includes/class-admin.php:899
 msgid "Enable ads_data_redaction when Marketing consent is denied."
 msgstr ""
 
-#: includes/class-admin.php:826
+#: includes/class-admin.php:904
 msgid "URL Passthrough"
 msgstr ""
 
-#: includes/class-admin.php:830
+#: includes/class-admin.php:908
 msgid "Pass ad click identifiers (gclid/dclid) through internal page URLs when ad_storage is denied."
 msgstr ""
 
-#: includes/class-admin.php:835
+#: includes/class-admin.php:913
 msgid "DataLayer Event"
 msgstr ""
 
-#: includes/class-admin.php:839
+#: includes/class-admin.php:917
 msgid "Push a \"consent_guard_update\" event into window.dataLayer for Google Tag Manager triggers."
 msgstr ""
 
-#: includes/class-admin.php:846
+#: includes/class-admin.php:924
 msgid "Category Mapping:"
 msgstr ""
 
-#: includes/class-admin.php:855
+#: includes/class-admin.php:933
 msgid "WP Consent API Compatibility"
 msgstr ""
 
-#: includes/class-admin.php:858
+#: includes/class-admin.php:936
 msgid "WP Consent API plugin detected & connected"
 msgstr ""
 
-#: includes/class-admin.php:860
+#: includes/class-admin.php:938
 msgid "WP Consent API plugin not active (bridge will activate automatically once installed)"
 msgstr ""
 
-#: includes/class-admin.php:865
+#: includes/class-admin.php:943
 msgid "Sync WP Consent API"
 msgstr ""
 
-#: includes/class-admin.php:869
+#: includes/class-admin.php:947
 msgid "Automatically broadcast consent choices to WooCommerce, Site Kit, and other WP Consent API-compatible plugins."
 msgstr ""
 
-#: includes/class-admin.php:877
+#: includes/class-admin.php:955
 msgid "Consent Audit Log Settings"
 msgstr ""
 
-#: includes/class-admin.php:880
+#: includes/class-admin.php:958
 msgid "Enable Audit Logging"
 msgstr ""
 
-#: includes/class-admin.php:884
+#: includes/class-admin.php:962
 msgid "Store anonymized consent records (salted SHA-256 IP hash, consent UUID, version, categories, UTC timestamp) in the local database."
 msgstr ""
 
-#: includes/class-admin.php:889
+#: includes/class-admin.php:967
 msgid "Log Retention (Days)"
 msgstr ""
 
-#: includes/class-admin.php:892
+#: includes/class-admin.php:970
 msgid "Records older than this threshold are automatically purged daily via WP-Cron."
 msgstr ""
 
-#: includes/class-admin.php:941
+#: includes/class-admin.php:1019
 msgid "Total Consent Records"
 msgstr ""
 
-#: includes/class-admin.php:945
-#: includes/class-admin.php:966
+#: includes/class-admin.php:1023
+#: includes/class-admin.php:1044
 #: includes/class-settings.php:186
 msgid "Accept All"
 msgstr ""
 
-#: includes/class-admin.php:949
-#: includes/class-admin.php:967
+#: includes/class-admin.php:1027
+#: includes/class-admin.php:1045
 #: includes/class-settings.php:187
 msgid "Reject All"
 msgstr ""
 
-#: includes/class-admin.php:953
+#: includes/class-admin.php:1031
 msgid "Custom / Opt-Out"
 msgstr ""
 
-#: includes/class-admin.php:963
+#: includes/class-admin.php:1041
 msgid "Search Consent ID, IP hash, URL…"
 msgstr ""
 
-#: includes/class-admin.php:965
+#: includes/class-admin.php:1043
 msgid "All Actions"
 msgstr ""
 
-#: includes/class-admin.php:968
+#: includes/class-admin.php:1046
 msgid "Custom Preferences"
 msgstr ""
 
-#: includes/class-admin.php:969
+#: includes/class-admin.php:1047
 msgid "Do Not Sell (CCPA)"
 msgstr ""
 
-#: includes/class-admin.php:970
+#: includes/class-admin.php:1048
 msgid "GPC Auto Opt-Out"
 msgstr ""
 
-#: includes/class-admin.php:971
+#: includes/class-admin.php:1049
 msgid "Withdraw"
 msgstr ""
 
-#: includes/class-admin.php:973
+#: includes/class-admin.php:1051
 msgid "Filter"
 msgstr ""
 
-#: includes/class-admin.php:977
+#: includes/class-admin.php:1055
 msgid "Export CSV"
 msgstr ""
 
-#: includes/class-admin.php:981
+#: includes/class-admin.php:1059
 msgid "Purge Expired"
 msgstr ""
 
-#: includes/class-admin.php:983
+#: includes/class-admin.php:1061
 msgid "Permanently delete ALL consent audit log records?"
 msgstr ""
 
-#: includes/class-admin.php:986
+#: includes/class-admin.php:1064
 msgid "Clear All"
 msgstr ""
 
-#: includes/class-admin.php:994
+#: includes/class-admin.php:1072
 msgid "Timestamp (UTC)"
 msgstr ""
 
-#: includes/class-admin.php:995
+#: includes/class-admin.php:1073
 #: includes/class-frontend.php:109
 msgid "Consent ID"
 msgstr ""
 
-#: includes/class-admin.php:996
+#: includes/class-admin.php:1074
 msgid "Action"
 msgstr ""
 
-#: includes/class-admin.php:997
+#: includes/class-admin.php:1075
 msgid "Version"
 msgstr ""
 
-#: includes/class-admin.php:998
+#: includes/class-admin.php:1076
 msgid "Categories"
 msgstr ""
 
-#: includes/class-admin.php:999
+#: includes/class-admin.php:1077
 msgid "Anonymized IP Hash"
 msgstr ""
 
-#: includes/class-admin.php:1000
+#: includes/class-admin.php:1078
 msgid "Page URL"
 msgstr ""
 
-#: includes/class-admin.php:1007
+#: includes/class-admin.php:1085
 msgid "No consent records found yet."
 msgstr ""
 
-#: includes/class-admin.php:1052
+#: includes/class-admin.php:1130
 #, php-format
 msgid "%s items"
 msgstr ""
@@ -704,50 +736,88 @@ msgstr ""
 msgid "Do Not Sell or Share My Personal Information"
 msgstr ""
 
-#: includes/class-rest-api.php:223
+#: includes/class-rest-api.php:192
 msgid "Necessary cookies must remain enabled."
 msgstr ""
 
-#: includes/class-rest-api.php:231
+#: includes/class-rest-api.php:201
+msgid "Marketing consent cannot be enabled while Global Privacy Control (GPC) is active."
+msgstr ""
+
+#: includes/class-rest-api.php:209
 msgid "The accept_all action requires all optional categories to be true."
 msgstr ""
 
-#: includes/class-rest-api.php:239
+#: includes/class-rest-api.php:217
 msgid "The reject_all action requires all optional categories to be false."
 msgstr ""
 
-#: includes/class-rest-api.php:247
+#: includes/class-rest-api.php:225
 msgid "Opt-out actions require marketing consent to be false."
 msgstr ""
 
-#: includes/class-rest-api.php:255
+#: includes/class-rest-api.php:233
 msgid "The withdraw action requires at least one optional category to be false."
 msgstr ""
 
-#: includes/class-rest-api.php:319
+#: includes/class-rest-api.php:334
 msgid "Consent audit logging is disabled."
 msgstr ""
 
-#: includes/class-rest-api.php:325
+#: includes/class-rest-api.php:339
+#: includes/class-rest-api.php:408
+msgid "Consent log requests must use Content-Type: application/json."
+msgstr ""
+
+#: includes/class-rest-api.php:345
 msgid "Consent log payload exceeds maximum size."
 msgstr ""
 
-#: includes/class-rest-api.php:336
-#: includes/class-rest-api.php:341
-#: includes/class-rest-api.php:350
+#: includes/class-rest-api.php:356
+#: includes/class-rest-api.php:361
+#: includes/class-rest-api.php:370
 msgid "Cross-origin consent log rejected."
 msgstr ""
 
-#: includes/class-rest-api.php:359
-#: includes/class-rest-api.php:369
+#: includes/class-rest-api.php:379
+#: includes/class-rest-api.php:390
 msgid "Too many consent updates. Please try again shortly."
 msgstr ""
 
-#: includes/class-rest-api.php:387
-msgid "Invalid consent categories payload."
+#: includes/class-rest-api.php:413
+msgid "Request body must be a valid JSON object."
 msgstr ""
 
 #: includes/class-rest-api.php:419
+msgid "Invalid consent_id parameter."
+msgstr ""
+
+#: includes/class-rest-api.php:426
+msgid "Invalid event_id parameter."
+msgstr ""
+
+#: includes/class-rest-api.php:434
+msgid "Invalid consent action parameter."
+msgstr ""
+
+#: includes/class-rest-api.php:443
+msgid "Invalid consent_version parameter."
+msgstr ""
+
+#: includes/class-rest-api.php:448
+msgid "Unrecognized consent policy version."
+msgstr ""
+
+#: includes/class-rest-api.php:456
+msgid "Invalid consent categories payload."
+msgstr ""
+
+#: includes/class-rest-api.php:477
+#: includes/class-rest-api.php:481
+msgid "Invalid page_url parameter."
+msgstr ""
+
+#: includes/class-rest-api.php:501
 msgid "Unable to record consent log entry."
 msgstr ""
 

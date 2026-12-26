@@ -18,6 +18,7 @@ class Consent_Guard_Database {
 	 */
 	const EXPECTED_COLUMNS = array(
 		'id',
+		'event_id',
 		'consent_id',
 		'consent_version',
 		'ip_hash',
@@ -35,6 +36,7 @@ class Consent_Guard_Database {
 	 * @var string[]
 	 */
 	const EXPECTED_INDEXES = array(
+		'uniq_event_id',
 		'idx_consent_id',
 		'idx_created_at',
 		'idx_action',
@@ -151,6 +153,7 @@ class Consent_Guard_Database {
 
 		$sql = "CREATE TABLE {$table_name} (
 			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+			event_id varchar(64) DEFAULT NULL,
 			consent_id varchar(64) NOT NULL,
 			consent_version varchar(32) NOT NULL DEFAULT '1.0',
 			ip_hash char(64) NOT NULL,
@@ -161,6 +164,7 @@ class Consent_Guard_Database {
 			page_url varchar(500) NOT NULL DEFAULT '',
 			created_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			PRIMARY KEY  (id),
+			UNIQUE KEY uniq_event_id (event_id),
 			KEY idx_consent_id (consent_id),
 			KEY idx_created_at (created_at),
 			KEY idx_action (action)
@@ -301,21 +305,51 @@ class Consent_Guard_Database {
 	}
 
 	/**
-	 * Insert a new consent audit log record.
+	 * Insert a consent audit log record with optional `event_id` retry idempotency.
+	 *
+	 * When a non-empty `event_id` matches an already-committed row, returns the
+	 * existing row ID with `deduplicated => true` instead of inserting a duplicate.
 	 *
 	 * @param array $data Log fields.
-	 * @return int|false Inserted row ID or false on failure.
+	 * @return array{id: int|false, deduplicated: bool}
 	 */
-	public static function insert_log( array $data ) {
+	public static function insert_log_idempotent( array $data ) {
 		global $wpdb;
 
 		if ( ! Consent_Guard_Settings::get( 'audit_log_enabled', true ) ) {
-			return false;
+			return array(
+				'id'           => false,
+				'deduplicated' => false,
+			);
 		}
 
 		$consent_id = isset( $data['consent_id'] ) && is_scalar( $data['consent_id'] ) ? substr( sanitize_text_field( (string) $data['consent_id'] ), 0, 64 ) : '';
 		if ( '' === $consent_id ) {
-			return false;
+			return array(
+				'id'           => false,
+				'deduplicated' => false,
+			);
+		}
+
+		$event_id = '';
+		if ( isset( $data['event_id'] ) && is_scalar( $data['event_id'] ) ) {
+			$candidate = trim( (string) $data['event_id'] );
+			if ( preg_match( '/^[a-zA-Z0-9_-]{8,64}$/', $candidate ) ) {
+				$event_id = $candidate;
+			}
+		}
+
+		$table = self::get_table_name();
+
+		if ( '' !== $event_id ) {
+			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			$existing_id = $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$table} WHERE event_id = %s LIMIT 1", $event_id ) );
+			if ( is_numeric( $existing_id ) && (int) $existing_id > 0 ) {
+				return array(
+					'id'           => (int) $existing_id,
+					'deduplicated' => true,
+				);
+			}
 		}
 
 		$ip         = self::get_client_ip();
@@ -339,23 +373,128 @@ class Consent_Guard_Database {
 		$raw_action  = isset( $data['action'] ) && is_scalar( $data['action'] ) ? (string) $data['action'] : 'custom';
 		$raw_url     = isset( $data['page_url'] ) && is_string( $data['page_url'] ) ? $data['page_url'] : '';
 
-		$inserted = $wpdb->insert(
-			self::get_table_name(),
-			array(
-				'consent_id'      => $consent_id,
-				'consent_version' => substr( sanitize_text_field( $raw_version ), 0, 32 ),
-				'ip_hash'         => self::anonymize_hash( $ip ),
-				'user_agent_hash' => $user_agent ? self::anonymize_hash( $user_agent ) : '',
-				'compliance_mode' => substr( sanitize_key( $raw_mode ), 0, 16 ),
-				'action'          => substr( sanitize_key( $raw_action ), 0, 32 ),
-				'categories'      => $encoded_categories,
-				'page_url'        => self::sanitize_audit_url( $raw_url ),
-				'created_at'      => current_time( 'mysql', true ),
-			),
-			array( '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s' )
+		$row_data = array(
+			'consent_id'      => $consent_id,
+			'consent_version' => substr( sanitize_text_field( $raw_version ), 0, 32 ),
+			'ip_hash'         => self::anonymize_hash( $ip ),
+			'user_agent_hash' => $user_agent ? self::anonymize_hash( $user_agent ) : '',
+			'compliance_mode' => substr( sanitize_key( $raw_mode ), 0, 16 ),
+			'action'          => substr( sanitize_key( $raw_action ), 0, 32 ),
+			'categories'      => $encoded_categories,
+			'page_url'        => self::sanitize_audit_url( $raw_url ),
+			'created_at'      => current_time( 'mysql', true ),
 		);
+		$formats  = array( '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s' );
 
-		return $inserted ? (int) $wpdb->insert_id : false;
+		if ( '' !== $event_id ) {
+			$row_data = array_merge( array( 'event_id' => $event_id ), $row_data );
+			array_unshift( $formats, '%s' );
+		}
+
+		$inserted = $wpdb->insert( $table, $row_data, $formats );
+		if ( $inserted ) {
+			return array(
+				'id'           => (int) $wpdb->insert_id,
+				'deduplicated' => false,
+			);
+		}
+
+		// Handle concurrent duplicate-key race gracefully when event_id was committed simultaneously.
+		if ( '' !== $event_id ) {
+			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			$existing_id = $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$table} WHERE event_id = %s LIMIT 1", $event_id ) );
+			if ( is_numeric( $existing_id ) && (int) $existing_id > 0 ) {
+				return array(
+					'id'           => (int) $existing_id,
+					'deduplicated' => true,
+				);
+			}
+		}
+
+		return array(
+			'id'           => false,
+			'deduplicated' => false,
+		);
+	}
+
+	/**
+	 * Insert a new consent audit log record.
+	 *
+	 * @param array $data Log fields.
+	 * @return int|false Inserted row ID or false on failure.
+	 */
+	public static function insert_log( array $data ) {
+		$res = self::insert_log_idempotent( $data );
+		return $res['id'];
+	}
+
+	/**
+	 * Count legacy audit log rows whose stored page_url still contains query strings,
+	 * fragments, or embedded credentials (`?`, `#`, or `@`).
+	 *
+	 * @return int
+	 */
+	public static function count_unsanitized_log_urls() {
+		global $wpdb;
+		$table = self::get_table_name();
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$count = $wpdb->get_var( "SELECT COUNT(*) FROM {$table} WHERE page_url LIKE '%?%' OR page_url LIKE '%#%' OR page_url LIKE '%@%'" );
+		return is_numeric( $count ) ? (int) $count : 0;
+	}
+
+	/**
+	 * Sanitize historical audit log rows in batches so legacy query strings, fragments,
+	 * and credentials are removed from `page_url`.
+	 *
+	 * @return int|false Number of rows updated, or false on database error.
+	 */
+	public static function sanitize_historical_log_urls() {
+		global $wpdb;
+		$table      = self::get_table_name();
+		$updated    = 0;
+		$last_id    = 0;
+		$batch_size = 250;
+
+		do {
+			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			$rows = $wpdb->get_results(
+				$wpdb->prepare(
+					"SELECT id, page_url FROM {$table} WHERE id > %d AND (page_url LIKE %s OR page_url LIKE %s OR page_url LIKE %s) ORDER BY id ASC LIMIT %d",
+					$last_id,
+					'%?%',
+					'%#%',
+					'%@%',
+					$batch_size
+				),
+				ARRAY_A
+			);
+
+			if ( ! is_array( $rows ) ) {
+				return false;
+			}
+
+			foreach ( $rows as $row ) {
+				$row_id  = (int) $row['id'];
+				$last_id = $row_id;
+				$clean   = self::sanitize_audit_url( (string) $row['page_url'] );
+
+				if ( $clean !== (string) $row['page_url'] ) {
+					$res = $wpdb->update(
+						$table,
+						array( 'page_url' => $clean ),
+						array( 'id' => $row_id ),
+						array( '%s' ),
+						array( '%d' )
+					);
+					if ( false === $res ) {
+						return false;
+					}
+					++$updated;
+				}
+			}
+		} while ( count( $rows ) === $batch_size );
+
+		return $updated;
 	}
 
 	/**

@@ -240,6 +240,66 @@ class Consent_Guard_Settings {
 		if ( false === get_option( 'consent_guard_salt' ) ) {
 			add_option( 'consent_guard_salt', wp_generate_password( 64, true, true ), '', false );
 		}
+
+		self::record_known_consent_version( (string) self::get( 'consent_version', '1.0' ) );
+	}
+
+	/**
+	 * Record a policy version string in the site's known historical/current version registry.
+	 *
+	 * @param string $version Policy version identifier.
+	 * @return void
+	 */
+	public static function record_known_consent_version( $version ) {
+		if ( ! is_scalar( $version ) ) {
+			return;
+		}
+		$version = substr( sanitize_text_field( (string) $version ), 0, 32 );
+		if ( '' === $version ) {
+			return;
+		}
+
+		$known = get_option( 'consent_guard_known_versions', array() );
+		if ( ! is_array( $known ) ) {
+			$known = array();
+		}
+
+		if ( ! in_array( $version, $known, true ) ) {
+			$known[] = $version;
+			// Cap historical list to most recent 50 versions.
+			if ( count( $known ) > 50 ) {
+				$known = array_slice( $known, -50 );
+			}
+			update_option( 'consent_guard_known_versions', $known, false );
+		}
+	}
+
+	/**
+	 * Return all permitted current and historical consent policy versions for audit logging.
+	 *
+	 * @return string[]
+	 */
+	public static function get_allowed_consent_versions() {
+		$current = (string) self::get( 'consent_version', '1.0' );
+		$known   = get_option( 'consent_guard_known_versions', array() );
+		if ( ! is_array( $known ) ) {
+			$known = array();
+		}
+		if ( '' !== $current && ! in_array( $current, $known, true ) ) {
+			$known[] = $current;
+		}
+
+		/**
+		 * Filter the list of permitted consent policy versions accepted by the REST audit endpoint.
+		 *
+		 * @param string[] $known Permitted current and historical policy versions.
+		 */
+		$filtered = apply_filters( 'consent_guard_allowed_versions', $known );
+		if ( ! is_array( $filtered ) ) {
+			return $known;
+		}
+
+		return array_values( array_unique( array_filter( array_map( 'strval', $filtered ) ) ) );
 	}
 
 	/**
@@ -497,6 +557,7 @@ class Consent_Guard_Settings {
 		if ( $is_tab_form || array_key_exists( 'consent_version', $input ) ) {
 			$version                    = ! empty( $input['consent_version'] ) && is_scalar( $input['consent_version'] ) ? substr( sanitize_text_field( (string) $input['consent_version'] ), 0, 32 ) : '1.0';
 			$current['consent_version'] = '' !== $version ? $version : '1.0';
+			self::record_known_consent_version( $current['consent_version'] );
 		}
 
 		if ( $is_tab_form || array_key_exists( 'cookie_name', $input ) ) {

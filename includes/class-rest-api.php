@@ -32,6 +32,20 @@ class Consent_Guard_REST_API {
 	const RATE_LIMIT_CONSENT_ID_PER_MINUTE = 10;
 
 	/**
+	 * Allowed consent actions.
+	 *
+	 * @var string[]
+	 */
+	const ALLOWED_ACTIONS = array(
+		'accept_all',
+		'reject_all',
+		'custom',
+		'do_not_sell',
+		'gpc_opt_out',
+		'withdraw',
+	);
+
+	/**
 	 * Register WordPress hooks.
 	 *
 	 * @return void
@@ -53,51 +67,6 @@ class Consent_Guard_REST_API {
 				'methods'             => WP_REST_Server::CREATABLE,
 				'callback'            => array( $this, 'handle_log_consent' ),
 				'permission_callback' => array( $this, 'permission_check_public_log' ),
-				'args'                => array(
-					'consent_id'      => array(
-						'required'          => true,
-						'type'              => 'string',
-						'validate_callback' => function ( $param ) {
-							return is_string( $param ) && (bool) preg_match( '/^[a-zA-Z0-9_-]{8,64}$/', $param );
-						},
-					),
-					'action'          => array(
-						'required' => true,
-						'type'     => 'string',
-						'enum'     => array( 'accept_all', 'reject_all', 'custom', 'do_not_sell', 'gpc_opt_out', 'withdraw' ),
-					),
-					'categories'      => array(
-						'required'          => true,
-						'type'              => 'object',
-						'validate_callback' => array( $this, 'validate_categories_param' ),
-					),
-					'consent_version' => array(
-						'required'          => false,
-						'type'              => 'string',
-						'default'           => '1.0',
-						'validate_callback' => function ( $param ) {
-							return is_string( $param ) && '' !== trim( $param ) && strlen( $param ) <= 32;
-						},
-						'sanitize_callback' => 'sanitize_text_field',
-					),
-					'page_url'        => array(
-						'required'          => false,
-						'type'              => 'string',
-						'default'           => '',
-						'validate_callback' => function ( $param ) {
-							if ( '' === $param ) {
-								return true;
-							}
-							if ( ! is_string( $param ) || strlen( $param ) > 2000 ) {
-								return false;
-							}
-							$scheme = wp_parse_url( $param, PHP_URL_SCHEME );
-							$host   = wp_parse_url( $param, PHP_URL_HOST );
-							return ! empty( $host ) && in_array( strtolower( (string) $scheme ), array( 'http', 'https' ), true );
-						},
-						'sanitize_callback' => array( 'Consent_Guard_Database', 'sanitize_audit_url' ),
-					),
-				),
 			)
 		);
 	}
@@ -206,7 +175,7 @@ class Consent_Guard_REST_API {
 	}
 
 	/**
-	 * Validate action/category consistency so contradictory audit records are rejected.
+	 * Validate action/category consistency and server-side GPC policy.
 	 *
 	 * @param string $action     Consent action.
 	 * @param array  $categories Normalized boolean categories map.
@@ -221,6 +190,15 @@ class Consent_Guard_REST_API {
 			return new WP_Error(
 				'consent_guard_invalid_categories',
 				__( 'Necessary cookies must remain enabled.', 'consent-guard' ),
+				array( 'status' => 400 )
+			);
+		}
+
+		// Enforce the same effective GPC policy on REST audit validation as on server/client runtime.
+		if ( Consent_Guard_Settings::is_gpc_active() && ( $marketing || 'accept_all' === $action ) ) {
+			return new WP_Error(
+				'consent_guard_gpc_conflict',
+				__( 'Marketing consent cannot be enabled while Global Privacy Control (GPC) is active.', 'consent-guard' ),
 				array( 'status' => 400 )
 			);
 		}
@@ -261,12 +239,14 @@ class Consent_Guard_REST_API {
 	}
 
 	/**
-	 * Increment and check a fixed-window rate limit counter.
+	 * Increment and check a fixed-window rate limit counter atomically.
 	 *
-	 * Uses atomic object-cache increments when an external object cache is available,
-	 * falling back to fixed-window transients otherwise.
+	 * Uses atomic object-cache increments when an external object cache is active,
+	 * and falls back to an atomic SQL row-level counter (`UPDATE ... option_value + 1`)
+	 * on `$wpdb->options` (compatible with both MySQL and SQLite) when no external
+	 * object cache is present.
 	 *
-	 * @param string $key            Cache/transient key.
+	 * @param string $key            Rate-limit bucket key.
 	 * @param int    $limit          Maximum allowed requests in window.
 	 * @param int    $window_seconds Window size in seconds.
 	 * @return bool True if allowed, false if rate-limited.
@@ -284,32 +264,67 @@ class Consent_Guard_REST_API {
 			return (int) $count <= $limit;
 		}
 
+		global $wpdb;
+		if ( isset( $wpdb ) && is_object( $wpdb ) && ! empty( $wpdb->options ) ) {
+			$window_id   = (int) floor( time() / max( 1, $window_seconds ) );
+			$option_name = 'cg_rlb_' . substr( preg_replace( '/[^a-zA-Z0-9_]/', '', $key ), 0, 32 ) . '_' . $window_id;
+
+			// Ensure bucket row exists without overwriting concurrent increments.
+			add_option( $option_name, 0, '', false );
+
+			// Atomic row-level SQL increment (works on MySQL/MariaDB and SQLite).
+			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = option_value + 1 WHERE option_name = %s", $option_name ) );
+
+			// Read current count directly from DB to avoid stale in-memory option cache.
+			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			$current = (int) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $option_name ) );
+
+			// Opportunistically clean up the previous window bucket for this key.
+			$prev_option = 'cg_rlb_' . substr( preg_replace( '/[^a-zA-Z0-9_]/', '', $key ), 0, 32 ) . '_' . ( $window_id - 1 );
+			if ( 1 === $current ) {
+				delete_option( $prev_option );
+			}
+
+			return $current <= $limit;
+		}
+
+		// Final fallback if $wpdb->options is unavailable (e.g., isolated unit harness).
 		$now    = time();
 		$bucket = get_transient( $key );
-
 		if ( ! is_array( $bucket ) || empty( $bucket['reset'] ) || (int) $bucket['reset'] <= $now ) {
 			$bucket = array(
 				'count' => 0,
 				'reset' => $now + $window_seconds,
 			);
 		}
-
 		if ( (int) $bucket['count'] >= $limit ) {
 			return false;
 		}
-
 		$bucket['count'] = (int) $bucket['count'] + 1;
-		$ttl             = max( 1, (int) $bucket['reset'] - $now );
-		set_transient( $key, $bucket, $ttl );
+		set_transient( $key, $bucket, max( 1, (int) $bucket['reset'] - $now ) );
 
 		return true;
 	}
 
 	/**
-	 * Validate public consent logging requests with full origin check, payload cap & rate limiting.
+	 * Verify that the incoming request declares an `application/json` content type.
 	 *
-	 * Avoids hard nonce failures on heavily page-cached WordPress sites while protecting
-	 * against cross-site abuse, log pollution, and spam.
+	 * @param WP_REST_Request $request Incoming request.
+	 * @return bool
+	 */
+	private function is_json_content_type( WP_REST_Request $request ) {
+		$content_type = $request->get_header( 'content_type' );
+		if ( ! is_string( $content_type ) || '' === trim( $content_type ) ) {
+			return false;
+		}
+		$media_type = strtolower( trim( explode( ';', $content_type )[0] ) );
+		return 'application/json' === $media_type;
+	}
+
+	/**
+	 * Validate public consent logging requests with JSON contract, full origin check,
+	 * payload cap, and atomic rate limiting.
 	 *
 	 * @param WP_REST_Request $request Incoming request.
 	 * @return true|WP_Error
@@ -317,6 +332,11 @@ class Consent_Guard_REST_API {
 	public function permission_check_public_log( WP_REST_Request $request ) {
 		if ( ! Consent_Guard_Settings::get( 'enabled', true ) || ! Consent_Guard_Settings::get( 'audit_log_enabled', true ) ) {
 			return new WP_Error( 'consent_guard_logging_disabled', __( 'Consent audit logging is disabled.', 'consent-guard' ), array( 'status' => 403 ) );
+		}
+
+		// Enforce strict JSON Content-Type contract (rejects query-string or form-encoded logging).
+		if ( ! $this->is_json_content_type( $request ) ) {
+			return new WP_Error( 'consent_guard_unsupported_media_type', __( 'Consent log requests must use Content-Type: application/json.', 'consent-guard' ), array( 'status' => 415 ) );
 		}
 
 		// Enforce maximum payload size to prevent oversized body abuse.
@@ -351,19 +371,20 @@ class Consent_Guard_REST_API {
 			}
 		}
 
-		// Per-IP-hash rate limit.
+		// Per-IP-hash atomic rate limit.
 		$ip_hash = Consent_Guard_Database::anonymize_hash( Consent_Guard_Database::get_client_ip() );
-		$ip_key  = 'cg_rl_ip_' . substr( $ip_hash, 0, 20 );
+		$ip_key  = 'ip_' . substr( $ip_hash, 0, 20 );
 		if ( ! $this->check_rate_limit( $ip_key, self::RATE_LIMIT_IP_PER_MINUTE, MINUTE_IN_SECONDS ) ) {
 			do_action( 'consent_guard_rate_limit_exceeded', 'ip', $ip_hash, $request );
 			return new WP_Error( 'consent_guard_rate_limited', __( 'Too many consent updates. Please try again shortly.', 'consent-guard' ), array( 'status' => 429 ) );
 		}
 
-		// Secondary per-consent-ID burst rate limit.
-		$consent_id = $request->get_param( 'consent_id' );
-		if ( is_string( $consent_id ) && '' !== $consent_id ) {
+		// Secondary per-consent-ID burst rate limit (read from JSON body only).
+		$json_params = $request->get_json_params();
+		$consent_id  = ( is_array( $json_params ) && isset( $json_params['consent_id'] ) && is_string( $json_params['consent_id'] ) ) ? $json_params['consent_id'] : '';
+		if ( '' !== $consent_id ) {
 			$cid_hash = substr( Consent_Guard_Database::anonymize_hash( $consent_id ), 0, 20 );
-			$cid_key  = 'cg_rl_cid_' . $cid_hash;
+			$cid_key  = 'cid_' . $cid_hash;
 			if ( ! $this->check_rate_limit( $cid_key, self::RATE_LIMIT_CONSENT_ID_PER_MINUTE, MINUTE_IN_SECONDS ) ) {
 				do_action( 'consent_guard_rate_limit_exceeded', 'consent_id', $cid_hash, $request );
 				return new WP_Error( 'consent_guard_rate_limited', __( 'Too many consent updates. Please try again shortly.', 'consent-guard' ), array( 'status' => 429 ) );
@@ -376,11 +397,59 @@ class Consent_Guard_REST_API {
 	/**
 	 * Handle POST /consent-guard/v1/log.
 	 *
+	 * Reads strictly from the validated JSON request body, validates policy version,
+	 * categories, action/GPC consistency, and enforces `event_id` idempotency.
+	 *
 	 * @param WP_REST_Request $request Incoming request.
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public function handle_log_consent( WP_REST_Request $request ) {
-		$raw_categories = $request->get_param( 'categories' );
+		if ( ! $this->is_json_content_type( $request ) ) {
+			return new WP_Error( 'consent_guard_unsupported_media_type', __( 'Consent log requests must use Content-Type: application/json.', 'consent-guard' ), array( 'status' => 415 ) );
+		}
+
+		$payload = $request->get_json_params();
+		if ( ! is_array( $payload ) || empty( $payload ) ) {
+			return new WP_Error( 'consent_guard_invalid_json', __( 'Request body must be a valid JSON object.', 'consent-guard' ), array( 'status' => 400 ) );
+		}
+
+		// Validate consent_id.
+		$consent_id = $payload['consent_id'] ?? null;
+		if ( ! is_string( $consent_id ) || ! preg_match( '/^[a-zA-Z0-9_-]{8,64}$/', $consent_id ) ) {
+			return new WP_Error( 'consent_guard_invalid_consent_id', __( 'Invalid consent_id parameter.', 'consent-guard' ), array( 'status' => 400 ) );
+		}
+
+		// Validate optional event_id for retry idempotency.
+		$event_id = '';
+		if ( array_key_exists( 'event_id', $payload ) && null !== $payload['event_id'] && '' !== $payload['event_id'] ) {
+			if ( ! is_string( $payload['event_id'] ) || ! preg_match( '/^[a-zA-Z0-9_-]{8,64}$/', $payload['event_id'] ) ) {
+				return new WP_Error( 'consent_guard_invalid_event_id', __( 'Invalid event_id parameter.', 'consent-guard' ), array( 'status' => 400 ) );
+			}
+			$event_id = $payload['event_id'];
+		}
+
+		// Validate action.
+		$action = $payload['action'] ?? null;
+		if ( ! is_string( $action ) || ! in_array( $action, self::ALLOWED_ACTIONS, true ) ) {
+			return new WP_Error( 'consent_guard_invalid_action', __( 'Invalid consent action parameter.', 'consent-guard' ), array( 'status' => 400 ) );
+		}
+
+		// Validate consent_version against permitted current and historical versions.
+		$consent_version = array_key_exists( 'consent_version', $payload )
+			? $payload['consent_version']
+			: (string) Consent_Guard_Settings::get( 'consent_version', '1.0' );
+
+		if ( ! is_string( $consent_version ) || '' === trim( $consent_version ) || strlen( $consent_version ) > 32 ) {
+			return new WP_Error( 'consent_guard_invalid_version', __( 'Invalid consent_version parameter.', 'consent-guard' ), array( 'status' => 400 ) );
+		}
+		$consent_version  = sanitize_text_field( $consent_version );
+		$allowed_versions = Consent_Guard_Settings::get_allowed_consent_versions();
+		if ( ! in_array( $consent_version, $allowed_versions, true ) ) {
+			return new WP_Error( 'consent_guard_unknown_version', __( 'Unrecognized consent policy version.', 'consent-guard' ), array( 'status' => 400 ) );
+		}
+
+		// Validate categories strictly.
+		$raw_categories = $payload['categories'] ?? null;
 		if ( ! $this->validate_categories_param( $raw_categories ) ) {
 			return new WP_Error(
 				'consent_guard_invalid_categories',
@@ -396,24 +465,37 @@ class Consent_Guard_REST_API {
 			'marketing'   => array_key_exists( 'marketing', $raw_categories ) ? ( true === $raw_categories['marketing'] ) : false,
 		);
 
-		$action      = (string) $request->get_param( 'action' );
 		$consistency = $this->validate_action_consistency( $action, $normalized );
 		if ( is_wp_error( $consistency ) ) {
 			return $consistency;
 		}
 
-		$row_id = Consent_Guard_Database::insert_log(
+		// Validate & sanitize optional page_url (strips query strings and fragments).
+		$page_url = '';
+		if ( array_key_exists( 'page_url', $payload ) && '' !== $payload['page_url'] && null !== $payload['page_url'] ) {
+			if ( ! is_string( $payload['page_url'] ) || strlen( $payload['page_url'] ) > 2000 ) {
+				return new WP_Error( 'consent_guard_invalid_url', __( 'Invalid page_url parameter.', 'consent-guard' ), array( 'status' => 400 ) );
+			}
+			$sanitized_url = Consent_Guard_Database::sanitize_audit_url( $payload['page_url'] );
+			if ( '' === $sanitized_url ) {
+				return new WP_Error( 'consent_guard_invalid_url', __( 'Invalid page_url parameter.', 'consent-guard' ), array( 'status' => 400 ) );
+			}
+			$page_url = $sanitized_url;
+		}
+
+		$result = Consent_Guard_Database::insert_log_idempotent(
 			array(
-				'consent_id'      => $request->get_param( 'consent_id' ),
-				'consent_version' => $request->get_param( 'consent_version' ),
+				'event_id'        => $event_id,
+				'consent_id'      => $consent_id,
+				'consent_version' => $consent_version,
 				'compliance_mode' => Consent_Guard_Settings::get( 'compliance_mode', 'both' ),
 				'action'          => $action,
 				'categories'      => $normalized,
-				'page_url'        => $request->get_param( 'page_url' ),
+				'page_url'        => $page_url,
 			)
 		);
 
-		if ( ! $row_id ) {
+		if ( empty( $result['id'] ) ) {
 			return new WP_Error(
 				'consent_guard_log_failed',
 				__( 'Unable to record consent log entry.', 'consent-guard' ),
@@ -421,12 +503,15 @@ class Consent_Guard_REST_API {
 			);
 		}
 
+		$deduplicated = ! empty( $result['deduplicated'] );
+
 		return new WP_REST_Response(
 			array(
-				'logged' => true,
-				'id'     => $row_id,
+				'logged'       => true,
+				'id'           => (int) $result['id'],
+				'deduplicated' => $deduplicated,
 			),
-			201
+			$deduplicated ? 200 : 201
 		);
 	}
 }

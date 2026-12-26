@@ -213,7 +213,9 @@ class Consent_Guard_Script_Blocker {
 			return $html;
 		}
 
-		if ( false === stripos( $html, '<html' ) ) {
+		// Exclude obvious JSON or XML payloads when no Content-Type header was sent.
+		$trimmed = ltrim( $html );
+		if ( '' === $trimmed || '{' === $trimmed[0] || '[' === $trimmed[0] || 0 === stripos( $trimmed, '<?xml' ) ) {
 			return $html;
 		}
 
@@ -410,7 +412,16 @@ class Consent_Guard_Script_Blocker {
 				continue;
 			}
 
-			// Any other tag: advance past '<'.
+			// Any other opening tag: advance past its entire opening tag so quoted attributes
+			// containing literal `<script>` or `<iframe>` text are never misinterpreted as markup.
+			$other_open = $this->parse_opening_tag( $html, $lt, strlen( $name_match[1] ) );
+			if ( null !== $other_open ) {
+				$output .= substr( $html, $lt, $other_open['end_pos'] - $lt );
+				$pos     = $other_open['end_pos'];
+				continue;
+			}
+
+			// Malformed unclosed opening tag: emit '<' and continue safely.
 			$output .= '<';
 			$pos     = $lt + 1;
 		}
@@ -544,7 +555,8 @@ class Consent_Guard_Script_Blocker {
 	}
 
 	/**
-	 * Find the matching closing tag (e.g. `</script>`) starting from $offset.
+	 * Find the matching closing tag (e.g. `</script>`, `</script foo="bar">`, `</script/bar>`)
+	 * starting from $offset, aligned with tolerant HTML5 browser parsing.
 	 *
 	 * @param string $html     Full HTML string.
 	 * @param string $tag_name Lowercase tag name.
@@ -552,13 +564,29 @@ class Consent_Guard_Script_Blocker {
 	 * @return array|null Array with start_pos and end_pos, or null if not found.
 	 */
 	private function find_closing_tag( $html, $tag_name, $offset ) {
-		if ( preg_match( '/<\/' . preg_quote( $tag_name, '/' ) . '\s*>/i', $html, $match, PREG_OFFSET_CAPTURE, $offset ) ) {
+		if ( preg_match( '/<\/' . preg_quote( $tag_name, '/' ) . '(?=[\s\/>])[^>]*>/i', $html, $match, PREG_OFFSET_CAPTURE, $offset ) ) {
 			return array(
 				'start_pos' => $match[0][1],
 				'end_pos'   => $match[0][1] + strlen( $match[0][0] ),
 			);
 		}
 		return null;
+	}
+
+	/**
+	 * Decode HTML character references in an attribute value for browser-equivalent rule matching.
+	 *
+	 * @param string $value Raw HTML attribute value.
+	 * @return string Decoded value.
+	 */
+	private function decode_attribute_value( $value ) {
+		if ( ! is_string( $value ) || '' === $value ) {
+			return '';
+		}
+		if ( false === strpos( $value, '&' ) ) {
+			return $value;
+		}
+		return html_entity_decode( $value, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
 	}
 
 	/**
@@ -573,8 +601,8 @@ class Consent_Guard_Script_Blocker {
 			if ( ! $attr['has_value'] ) {
 				$out .= ' ' . $attr['raw_name'];
 			} else {
-				$q    = ( "'" === $attr['quote'] ) ? "'" : '"';
-				$val  = $attr['value'];
+				$q   = ( "'" === $attr['quote'] ) ? "'" : '"';
+				$val = $attr['value'];
 				if ( '' === $attr['quote'] ) {
 					$val = esc_attr( $val );
 				} elseif ( '"' === $q && false !== strpos( $val, '"' ) ) {
@@ -609,14 +637,16 @@ class Consent_Guard_Script_Blocker {
 		// Ignore non-executable data scripts (JSON-LD, templates, import maps, speculation rules).
 		$original_type = '';
 		if ( isset( $attrs_by_key['type'] ) ) {
-			$original_type = strtolower( trim( $attrs_by_key['type']['value'] ) );
+			$original_type = strtolower( trim( $this->decode_attribute_value( $attrs_by_key['type']['value'] ) ) );
 			if ( in_array( $original_type, self::NON_EXECUTABLE_SCRIPT_TYPES, true ) ) {
 				return $full_element;
 			}
 		}
 
-		$src_attr     = isset( $attrs_by_key['src'] ) ? $attrs_by_key['src']['value'] : '';
-		$match_source = $enqueued_src . ' ' . $src_attr . ' ' . $open_parsed['raw_open'] . "\n" . $inner_body;
+		$raw_src      = isset( $attrs_by_key['src'] ) ? $attrs_by_key['src']['value'] : '';
+		$decoded_src  = $this->decode_attribute_value( $raw_src );
+		$decoded_open = $this->decode_attribute_value( $open_parsed['raw_open'] );
+		$match_source = $enqueued_src . ' ' . $raw_src . ' ' . $decoded_src . ' ' . $decoded_open . "\n" . $inner_body;
 		$matched_rule = $this->match_script_rule( $handle, $match_source );
 
 		if ( ! $matched_rule ) {
@@ -640,11 +670,12 @@ class Consent_Guard_Script_Blocker {
 				continue;
 			}
 			if ( 'src' === $attr['name'] ) {
-				$new_attrs[] = array(
+				$normalized_src = $this->decode_attribute_value( $attr['value'] );
+				$new_attrs[]    = array(
 					'raw_name'  => 'data-consent-src',
 					'name'      => 'data-consent-src',
 					'has_value' => true,
-					'value'     => $attr['value'],
+					'value'     => esc_attr( $normalized_src ),
 					'quote'     => '"',
 				);
 				continue;
@@ -724,14 +755,16 @@ class Consent_Guard_Script_Blocker {
 			return $full_element;
 		}
 
-		$src_val    = isset( $attrs_by_key['src'] ) ? $attrs_by_key['src']['value'] : '';
-		$srcdoc_val = isset( $attrs_by_key['srcdoc'] ) ? $attrs_by_key['srcdoc']['value'] : '';
+		$src_val        = isset( $attrs_by_key['src'] ) ? $attrs_by_key['src']['value'] : '';
+		$srcdoc_val     = isset( $attrs_by_key['srcdoc'] ) ? $attrs_by_key['srcdoc']['value'] : '';
+		$decoded_src    = $this->decode_attribute_value( $src_val );
+		$decoded_srcdoc = $this->decode_attribute_value( $srcdoc_val );
 
 		if ( '' === $src_val && '' === $srcdoc_val ) {
 			return $full_element;
 		}
 
-		$match_haystack = $src_val . "\n" . $srcdoc_val;
+		$match_haystack = $src_val . "\n" . $decoded_src . "\n" . $srcdoc_val . "\n" . $decoded_srcdoc;
 		$matched_rule   = null;
 
 		foreach ( $this->get_active_rules() as $rule ) {
@@ -750,8 +783,8 @@ class Consent_Guard_Script_Blocker {
 			return $full_element;
 		}
 
-		$new_attrs  = array();
-		$added_src  = false;
+		$new_attrs = array();
+		$added_src = false;
 
 		foreach ( $open_parsed['attrs'] as $attr ) {
 			if ( 'src' === $attr['name'] ) {
@@ -767,7 +800,7 @@ class Consent_Guard_Script_Blocker {
 					'raw_name'  => 'data-consent-src',
 					'name'      => 'data-consent-src',
 					'has_value' => true,
-					'value'     => $attr['value'],
+					'value'     => esc_attr( $this->decode_attribute_value( $attr['value'] ) ),
 					'quote'     => '"',
 				);
 				continue;

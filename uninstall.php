@@ -29,6 +29,7 @@ function consent_guard_uninstall_single_site() {
 		delete_option( 'consent_guard_settings' );
 		delete_option( 'consent_guard_db_version' );
 		delete_option( 'consent_guard_salt' );
+		delete_option( 'consent_guard_known_versions' );
 		wp_clear_scheduled_hook( 'consent_guard_purge_old_logs' );
 	}
 }

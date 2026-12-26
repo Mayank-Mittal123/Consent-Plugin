@@ -32,6 +32,7 @@ class Consent_Guard_Admin {
 		add_action( 'admin_post_consent_guard_purge_logs', array( $this, 'handle_purge_logs' ) );
 		add_action( 'admin_post_consent_guard_clear_logs', array( $this, 'handle_clear_logs' ) );
 		add_action( 'admin_post_consent_guard_reset_rules', array( $this, 'handle_reset_rules' ) );
+		add_action( 'admin_post_consent_guard_sanitize_legacy_urls', array( $this, 'handle_sanitize_legacy_urls' ) );
 	}
 
 	/**
@@ -254,6 +255,50 @@ class Consent_Guard_Admin {
 	}
 
 	/**
+	 * Handle manual sanitization of legacy audit log URLs containing query strings or fragments.
+	 *
+	 * @return void
+	 */
+	public function handle_sanitize_legacy_urls() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'Unauthorized access.', 'consent-guard' ), '', array( 'response' => 403 ) );
+		}
+		if ( 'POST' !== strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? '' ) ) ) {
+			wp_die( esc_html__( 'Invalid request method.', 'consent-guard' ), '', array( 'response' => 405 ) );
+		}
+		check_admin_referer( 'consent_guard_sanitize_legacy_urls' );
+
+		$sanitized = Consent_Guard_Database::sanitize_historical_log_urls();
+
+		if ( false === $sanitized ) {
+			wp_safe_redirect(
+				add_query_arg(
+					array(
+						'page'      => self::PAGE_SLUG,
+						'tab'       => 'logs',
+						'cg_notice' => 'urls_sanitize_failed',
+					),
+					admin_url( 'admin.php' )
+				)
+			);
+			exit;
+		}
+
+		wp_safe_redirect(
+			add_query_arg(
+				array(
+					'page'         => self::PAGE_SLUG,
+					'tab'          => 'logs',
+					'cg_notice'    => 'urls_sanitized',
+					'cg_sanitized' => $sanitized,
+				),
+				admin_url( 'admin.php' )
+			)
+		);
+		exit;
+	}
+
+	/**
 	 * Render main tabbed settings page.
 	 *
 	 * @return void
@@ -343,32 +388,65 @@ class Consent_Guard_Admin {
 	}
 
 	/**
-	 * Display admin feedback notices.
+	 * Display admin feedback notices and upgrade/configuration checklist.
 	 *
 	 * @return void
 	 */
 	private function render_admin_notices() {
 		settings_errors();
 
-		if ( empty( $_GET['cg_notice'] ) ) {
-			return;
+		if ( ! empty( $_GET['cg_notice'] ) ) {
+			$notice = sanitize_key( wp_unslash( $_GET['cg_notice'] ) );
+			if ( 'purged' === $notice ) {
+				$deleted = isset( $_GET['cg_deleted'] ) ? absint( $_GET['cg_deleted'] ) : 0;
+				printf(
+					'<div class="notice notice-success is-dismissible"><p>%s</p></div>',
+					esc_html( sprintf( __( 'Expired consent logs purged (%d records removed).', 'consent-guard' ), $deleted ) )
+				);
+			} elseif ( 'purge_failed' === $notice ) {
+				echo '<div class="notice notice-error is-dismissible"><p>' . esc_html__( 'Failed to purge expired consent logs due to a database error. Check database permissions and error logs.', 'consent-guard' ) . '</p></div>';
+			} elseif ( 'cleared' === $notice ) {
+				echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__( 'All consent audit logs have been cleared.', 'consent-guard' ) . '</p></div>';
+			} elseif ( 'clear_failed' === $notice ) {
+				echo '<div class="notice notice-error is-dismissible"><p>' . esc_html__( 'Failed to clear consent audit logs due to a database error. Check database permissions and error logs.', 'consent-guard' ) . '</p></div>';
+			} elseif ( 'rules_reset' === $notice ) {
+				echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__( 'Default script blocking rules have been restored.', 'consent-guard' ) . '</p></div>';
+			} elseif ( 'urls_sanitized' === $notice ) {
+				$sanitized = isset( $_GET['cg_sanitized'] ) ? absint( $_GET['cg_sanitized'] ) : 0;
+				printf(
+					'<div class="notice notice-success is-dismissible"><p>%s</p></div>',
+					esc_html( sprintf( __( 'Historical audit log URLs sanitized (%d records updated).', 'consent-guard' ), $sanitized ) )
+				);
+			} elseif ( 'urls_sanitize_failed' === $notice ) {
+				echo '<div class="notice notice-error is-dismissible"><p>' . esc_html__( 'Failed to sanitize historical audit log URLs due to a database error.', 'consent-guard' ) . '</p></div>';
+			}
 		}
 
-		$notice = sanitize_key( wp_unslash( $_GET['cg_notice'] ) );
-		if ( 'purged' === $notice ) {
-			$deleted = isset( $_GET['cg_deleted'] ) ? absint( $_GET['cg_deleted'] ) : 0;
-			printf(
-				'<div class="notice notice-success is-dismissible"><p>%s</p></div>',
-				esc_html( sprintf( __( 'Expired consent logs purged (%d records removed).', 'consent-guard' ), $deleted ) )
-			);
-		} elseif ( 'purge_failed' === $notice ) {
-			echo '<div class="notice notice-error is-dismissible"><p>' . esc_html__( 'Failed to purge expired consent logs due to a database error. Check database permissions and error logs.', 'consent-guard' ) . '</p></div>';
-		} elseif ( 'cleared' === $notice ) {
-			echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__( 'All consent audit logs have been cleared.', 'consent-guard' ) . '</p></div>';
-		} elseif ( 'clear_failed' === $notice ) {
-			echo '<div class="notice notice-error is-dismissible"><p>' . esc_html__( 'Failed to clear consent audit logs due to a database error. Check database permissions and error logs.', 'consent-guard' ) . '</p></div>';
-		} elseif ( 'rules_reset' === $notice ) {
-			echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__( 'Default script blocking rules have been restored.', 'consent-guard' ) . '</p></div>';
+		// Surface non-destructive configuration & upgrade checklist without overriding admin choices.
+		$settings          = Consent_Guard_Settings::get_all();
+		$checklist_items   = array();
+		$unsanitized_count = Consent_Guard_Database::count_unsanitized_log_urls();
+
+		if ( empty( $settings['show_reopen_button'] ) ) {
+			$checklist_items[] = __( 'Floating Cookie Settings button is currently disabled. Ensure visitors have a visible [consent_guard_settings] link in your footer or enable the reopen button in General & Compliance.', 'consent-guard' );
+		}
+		if ( empty( $settings['reload_on_revoke'] ) ) {
+			$checklist_items[] = __( 'Reload on consent withdrawal is currently disabled. Enabling it ensures already-loaded third-party tracking runtimes stop completely when consent is revoked.', 'consent-guard' );
+		}
+
+		if ( ! empty( $checklist_items ) || $unsanitized_count > 0 ) {
+			echo '<div class="notice notice-warning"><p><strong>' . esc_html__( 'ConsentGuard Configuration & Upgrade Checklist:', 'consent-guard' ) . '</strong></p><ul style="list-style:disc;margin-left:20px;">';
+			foreach ( $checklist_items as $item ) {
+				echo '<li>' . esc_html( $item ) . '</li>';
+			}
+			if ( $unsanitized_count > 0 ) {
+				echo '<li>' . esc_html( sprintf( __( '%d historical audit log record(s) still contain URL query strings, fragments, or credentials from an earlier version.', 'consent-guard' ), $unsanitized_count ) );
+				echo ' <form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="display:inline;margin-left:8px;">';
+				echo '<input type="hidden" name="action" value="consent_guard_sanitize_legacy_urls" />';
+				wp_nonce_field( 'consent_guard_sanitize_legacy_urls' );
+				echo '<button type="submit" class="button button-small">' . esc_html__( 'Sanitize Historical URLs Now', 'consent-guard' ) . '</button></form></li>';
+			}
+			echo '</ul></div>';
 		}
 	}
 
