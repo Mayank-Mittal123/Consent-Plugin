@@ -5,7 +5,7 @@
  * Description:       GDPR & CCPA cookie consent management tools with granular categories, prior script blocking, Google Consent Mode v2, WP Consent API compatibility, and a pseudonymized consent audit log.
  * Version:           1.1.6
  * Requires at least: 6.0
- * Requires PHP:      7.4
+ * Requires PHP:      8.1
  * Author:            Mayank Mittal
  * Author URI:        https://github.com/Mayank-Mittal123
  * License:           GPL-2.0-or-later
@@ -21,11 +21,40 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 define( 'CONSENT_GUARD_VERSION', '1.1.6' );
+define( 'CONSENT_GUARD_MIN_PHP', '8.1' );
 define( 'CONSENT_GUARD_FILE', __FILE__ );
 define( 'CONSENT_GUARD_PATH', plugin_dir_path( __FILE__ ) );
 define( 'CONSENT_GUARD_URL', plugin_dir_url( __FILE__ ) );
 define( 'CONSENT_GUARD_BASENAME', plugin_basename( __FILE__ ) );
 define( 'CONSENT_GUARD_DB_VERSION', '1.1.6' );
+
+/**
+ * Display an admin notice when the server PHP version is below the minimum requirement.
+ *
+ * @return void
+ */
+function consent_guard_php_version_notice() {
+	if ( ! current_user_can( 'activate_plugins' ) ) {
+		return;
+	}
+	printf(
+		'<div class="notice notice-error"><p>%s</p></div>',
+		esc_html(
+			sprintf(
+				/* translators: 1: Required PHP version, 2: Current PHP version. */
+				__( 'ConsentGuard requires PHP %1$s or higher. Your server is currently running PHP %2$s.', 'consent-guard' ),
+				CONSENT_GUARD_MIN_PHP,
+				PHP_VERSION
+			)
+		)
+	);
+}
+
+if ( version_compare( PHP_VERSION, CONSENT_GUARD_MIN_PHP, '<' ) ) {
+	add_action( 'admin_notices', 'consent_guard_php_version_notice' );
+	add_action( 'network_admin_notices', 'consent_guard_php_version_notice' );
+	return;
+}
 
 require_once CONSENT_GUARD_PATH . 'includes/class-settings.php';
 require_once CONSENT_GUARD_PATH . 'includes/class-database.php';
