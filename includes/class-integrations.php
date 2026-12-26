@@ -58,6 +58,7 @@ class Consent_Guard_Integrations {
 		$settings        = Consent_Guard_Settings::get_all();
 		$defaults        = Consent_Guard_Settings::get_default_consent_state();
 		$cookie_name     = Consent_Guard_Settings::sanitize_cookie_name( $settings['cookie_name'] );
+		$cookie_expiry   = max( 1, absint( $settings['cookie_expiry_days'] ) );
 		$consent_version = (string) $settings['consent_version'];
 		$wait_for_update = absint( $settings['gcm_wait_for_update'] );
 		$ads_redaction   = ! empty( $settings['gcm_ads_data_redaction'] );
@@ -65,13 +66,14 @@ class Consent_Guard_Integrations {
 		$respect_gpc     = ! empty( $settings['respect_dnt_gpc'] );
 
 		$config = array(
-			'cookieName'     => $cookie_name,
-			'consentVersion' => $consent_version,
-			'waitForUpdate'  => $wait_for_update,
-			'adsRedaction'   => $ads_redaction,
-			'urlPassthrough' => $url_passthrough,
-			'respectGpc'     => $respect_gpc,
-			'defaults'       => $defaults,
+			'cookieName'       => $cookie_name,
+			'cookieExpiryDays' => $cookie_expiry,
+			'consentVersion'   => $consent_version,
+			'waitForUpdate'    => $wait_for_update,
+			'adsRedaction'     => $ads_redaction,
+			'urlPassthrough'   => $url_passthrough,
+			'respectGpc'       => $respect_gpc,
+			'defaults'         => $defaults,
 		);
 		?>
 <script id="consent-guard-gcm-default" data-consent-ignore="true">
@@ -98,23 +100,54 @@ class Consent_Guard_Integrations {
 		return null;
 	}
 
-	var state = {
-		necessary: true,
-		preferences: !!cfg.defaults.preferences,
-		analytics: !!cfg.defaults.analytics,
-		marketing: !!cfg.defaults.marketing
-	};
-
-	// Honor Global Privacy Control (CPRA) for advertising/marketing by default.
-	if (cfg.respectGpc && navigator.globalPrivacyControl === true) {
-		state.marketing = false;
+	function isValidSavedConsent(saved) {
+		if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
+			return false;
+		}
+		if (typeof saved.id !== 'string' || !/^[a-zA-Z0-9_-]{8,64}$/.test(saved.id)) {
+			return false;
+		}
+		if (typeof saved.version !== 'string' || saved.version !== cfg.consentVersion) {
+			return false;
+		}
+		if (typeof saved.timestamp !== 'number' || !isFinite(saved.timestamp) || Math.floor(saved.timestamp) !== saved.timestamp || saved.timestamp <= 0) {
+			return false;
+		}
+		var nowSec = Math.floor(Date.now() / 1000);
+		var maxAgeSec = (cfg.cookieExpiryDays || 180) * 86400;
+		if (saved.timestamp > nowSec + 300 || (nowSec - saved.timestamp) > maxAgeSec) {
+			return false;
+		}
+		var cats = saved.categories;
+		if (!cats || typeof cats !== 'object' || Array.isArray(cats)) {
+			return false;
+		}
+		if (cats.necessary !== true ||
+			typeof cats.preferences !== 'boolean' ||
+			typeof cats.analytics !== 'boolean' ||
+			typeof cats.marketing !== 'boolean') {
+			return false;
+		}
+		return true;
 	}
 
+	var state = {
+		necessary: true,
+		preferences: cfg.defaults.preferences === true,
+		analytics: cfg.defaults.analytics === true,
+		marketing: cfg.defaults.marketing === true
+	};
+
 	var saved = readConsentCookie(cfg.cookieName);
-	if (saved && saved.version === cfg.consentVersion && saved.categories) {
-		state.preferences = !!saved.categories.preferences;
-		state.analytics = !!saved.categories.analytics;
-		state.marketing = !!saved.categories.marketing;
+	if (isValidSavedConsent(saved)) {
+		state.preferences = saved.categories.preferences;
+		state.analytics = saved.categories.analytics;
+		state.marketing = saved.categories.marketing;
+	}
+
+	// Apply Global Privacy Control (GPC) consistently after saved consent so saved state cannot override an active GPC signal.
+	if (cfg.respectGpc && navigator.globalPrivacyControl === true) {
+		state.marketing = false;
 	}
 
 	var gcmPayload = {

@@ -2,9 +2,11 @@
 /**
  * Prior script and iframe blocker for ConsentGuard.
  *
- * Rewrites matching scripts/iframes to non-executable placeholders until
- * client-side consent is verified or granted. This approach is fully compatible
- * with page caching plugins and CDNs.
+ * Uses an HTML-aware, linear-time tokenizer to rewrite matching <script> and
+ * <iframe> elements into non-executable placeholders until client-side consent
+ * is verified or granted. Preserves comments, <textarea>, <style>, <title>,
+ * <noscript>, <xmp>, and <template> blocks verbatim, and handles quoted `>`
+ * characters inside attributes safely.
  *
  * @package ConsentGuard
  */
@@ -14,6 +16,35 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 class Consent_Guard_Script_Blocker {
+
+	/**
+	 * Non-executable script MIME types that must never be blocked.
+	 *
+	 * @var string[]
+	 */
+	const NON_EXECUTABLE_SCRIPT_TYPES = array(
+		'application/json',
+		'application/ld+json',
+		'text/plain',
+		'text/html',
+		'text/template',
+		'importmap',
+		'speculationrules',
+	);
+
+	/**
+	 * HTML elements whose inner content must be skipped verbatim.
+	 *
+	 * @var string[]
+	 */
+	const SKIP_RAW_ELEMENTS = array(
+		'textarea',
+		'style',
+		'title',
+		'xmp',
+		'noscript',
+		'template',
+	);
 
 	/**
 	 * Cached active blocking rules.
@@ -45,6 +76,15 @@ class Consent_Guard_Script_Blocker {
 		if ( Consent_Guard_Settings::get( 'output_buffer_blocking', true ) ) {
 			add_action( 'template_redirect', array( $this, 'start_output_buffer' ), 1 );
 		}
+	}
+
+	/**
+	 * Clear cached active rules (useful after settings updates or in tests).
+	 *
+	 * @return void
+	 */
+	public function clear_rules_cache() {
+		$this->active_rules = null;
 	}
 
 	/**
@@ -104,24 +144,46 @@ class Consent_Guard_Script_Blocker {
 	}
 
 	/**
-	 * Filter WordPress enqueued <script> tags.
+	 * Determine whether the current HTTP response is HTML based on sent headers.
 	 *
-	 * @param string $tag    HTML script tag.
+	 * @return bool
+	 */
+	private function is_html_response() {
+		if ( ! function_exists( 'headers_list' ) ) {
+			return true;
+		}
+
+		foreach ( headers_list() as $header ) {
+			if ( 0 === stripos( $header, 'Content-Type:' ) ) {
+				$value = strtolower( trim( substr( $header, 13 ) ) );
+				if ( false !== strpos( $value, ';' ) ) {
+					$value = trim( substr( $value, 0, strpos( $value, ';' ) ) );
+				}
+				return in_array( $value, array( 'text/html', 'application/xhtml+xml' ), true );
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Filter WordPress enqueued <script> tags (supports multi-tag outputs).
+	 *
+	 * @param string $tag    HTML script tag(s).
 	 * @param string $handle Registered script handle.
 	 * @param string $src    Script source URL.
 	 * @return string
 	 */
 	public function filter_script_loader_tag( $tag, $handle, $src ) {
-		if ( ! $this->should_block() || $this->is_exempt_script( $tag, $handle ) ) {
+		if ( ! is_string( $tag ) || '' === $tag || ! $this->should_block() ) {
 			return $tag;
 		}
 
-		$matched_rule = $this->match_script_rule( $handle, $src . ' ' . $tag );
-		if ( ! $matched_rule ) {
+		if ( $this->is_exempt_handle( $handle ) ) {
 			return $tag;
 		}
 
-		return $this->rewrite_script_tag( $tag, $matched_rule );
+		return $this->scan_html( $tag, $handle, (string) $src, false );
 	}
 
 	/**
@@ -143,92 +205,541 @@ class Consent_Guard_Script_Blocker {
 	 * @return string
 	 */
 	public function process_html_output( $html ) {
-		if ( ! is_string( $html ) || '' === $html || false === stripos( $html, '<html' ) ) {
+		if ( ! is_string( $html ) || '' === $html ) {
 			return $html;
 		}
 
-		// Block matching <script> tags (guard against null PCRE backtrack failures).
-		$replaced = preg_replace_callback(
-			'/<script\b([^>]*)>([\s\S]*?)<\/script>/i',
-			array( $this, 'callback_script_tag' ),
-			$html
-		);
-		if ( is_string( $replaced ) ) {
-			$html = $replaced;
+		if ( ! $this->is_html_response() ) {
+			return $html;
 		}
 
-		// Block matching <iframe> tags.
+		if ( false === stripos( $html, '<html' ) ) {
+			return $html;
+		}
+
+		$has_script = false !== stripos( $html, '<script' );
+		$has_iframe = false !== stripos( $html, '<iframe' );
+
+		if ( ! $has_script && ! $has_iframe ) {
+			return $html;
+		}
+
 		$has_iframe_rules = false;
-		foreach ( $this->get_active_rules() as $rule ) {
-			if ( 'iframe' === ( $rule['match_type'] ?? '' ) ) {
-				$has_iframe_rules = true;
+		if ( $has_iframe ) {
+			foreach ( $this->get_active_rules() as $rule ) {
+				if ( 'iframe' === ( $rule['match_type'] ?? '' ) ) {
+					$has_iframe_rules = true;
+					break;
+				}
+			}
+		}
+
+		return $this->scan_html( $html, '', '', $has_iframe_rules );
+	}
+
+	/**
+	 * Linear-time HTML-aware scanner that preserves comments and non-executable
+	 * containers verbatim while rewriting matching <script> and <iframe> elements.
+	 *
+	 * @param string $html             HTML string to scan.
+	 * @param string $handle           Optional WordPress script handle (for script_loader_tag).
+	 * @param string $enqueued_src     Optional WordPress enqueued src URL.
+	 * @param bool   $process_iframes  Whether to scan and block <iframe> tags.
+	 * @return string
+	 */
+	private function scan_html( $html, $handle, $enqueued_src, $process_iframes ) {
+		$len    = strlen( $html );
+		$pos    = 0;
+		$output = '';
+
+		while ( $pos < $len ) {
+			$lt = strpos( $html, '<', $pos );
+			if ( false === $lt ) {
+				$output .= substr( $html, $pos );
 				break;
 			}
+
+			// Copy text before '<'.
+			if ( $lt > $pos ) {
+				$output .= substr( $html, $pos, $lt - $pos );
+			}
+
+			// 1. HTML comment: <!-- ... -->
+			if ( 0 === substr_compare( $html, '<!--', $lt, 4 ) ) {
+				$end_comment = strpos( $html, '-->', $lt + 4 );
+				if ( false === $end_comment ) {
+					$output .= substr( $html, $lt );
+					break;
+				}
+				$output .= substr( $html, $lt, ( $end_comment + 3 ) - $lt );
+				$pos     = $end_comment + 3;
+				continue;
+			}
+
+			// 2. CDATA section: <![CDATA[ ... ]]>
+			if ( 0 === substr_compare( $html, '<![CDATA[', $lt, 9, true ) ) {
+				$end_cdata = strpos( $html, ']]>', $lt + 9 );
+				if ( false === $end_cdata ) {
+					$output .= substr( $html, $lt );
+					break;
+				}
+				$output .= substr( $html, $lt, ( $end_cdata + 3 ) - $lt );
+				$pos     = $end_cdata + 3;
+				continue;
+			}
+
+			// 3. Processing instruction / XML declaration: <? ... ? >
+			if ( $lt + 1 < $len && '?' === $html[ $lt + 1 ] ) {
+				$end_pi = strpos( $html, '?>', $lt + 2 );
+				if ( false === $end_pi ) {
+					$output .= substr( $html, $lt );
+					break;
+				}
+				$output .= substr( $html, $lt, ( $end_pi + 2 ) - $lt );
+				$pos     = $end_pi + 2;
+				continue;
+			}
+
+			// 4. Declarations (<!DOCTYPE ...>): skip to '>'.
+			if ( $lt + 1 < $len && '!' === $html[ $lt + 1 ] ) {
+				$end_decl = strpos( $html, '>', $lt + 2 );
+				if ( false === $end_decl ) {
+					$output .= substr( $html, $lt );
+					break;
+				}
+				$output .= substr( $html, $lt, ( $end_decl + 1 ) - $lt );
+				$pos     = $end_decl + 1;
+				continue;
+			}
+
+			// Read tag name if this looks like an opening tag.
+			if ( ! preg_match( '/\G<([a-zA-Z][a-zA-Z0-9:-]*)(?=[\s\/>]|$)/', $html, $name_match, 0, $lt ) ) {
+				$output .= '<';
+				$pos     = $lt + 1;
+				continue;
+			}
+
+			$tag_name = strtolower( $name_match[1] );
+
+			// 5. Non-executable raw/inert containers: copy entire element verbatim.
+			if ( in_array( $tag_name, self::SKIP_RAW_ELEMENTS, true ) ) {
+				$open_parsed = $this->parse_opening_tag( $html, $lt, strlen( $name_match[1] ) );
+				if ( null === $open_parsed ) {
+					$output .= substr( $html, $lt );
+					break;
+				}
+				$after_open = $open_parsed['end_pos'];
+				if ( $open_parsed['self_closing'] ) {
+					$output .= substr( $html, $lt, $after_open - $lt );
+					$pos     = $after_open;
+					continue;
+				}
+
+				$close_pos = $this->find_closing_tag( $html, $tag_name, $after_open );
+				if ( null === $close_pos ) {
+					$output .= substr( $html, $lt );
+					break;
+				}
+
+				$output .= substr( $html, $lt, $close_pos['end_pos'] - $lt );
+				$pos     = $close_pos['end_pos'];
+				continue;
+			}
+
+			// 6. <script> element.
+			if ( 'script' === $tag_name ) {
+				$open_parsed = $this->parse_opening_tag( $html, $lt, 6 );
+				if ( null === $open_parsed ) {
+					$output .= substr( $html, $lt );
+					break;
+				}
+				$after_open = $open_parsed['end_pos'];
+				$close_pos  = $this->find_closing_tag( $html, 'script', $after_open );
+				if ( null === $close_pos ) {
+					// Malformed unclosed <script> tag; preserve untouched.
+					$output .= substr( $html, $lt, $after_open - $lt );
+					$pos     = $after_open;
+					continue;
+				}
+
+				$full_element = substr( $html, $lt, $close_pos['end_pos'] - $lt );
+				$inner_body   = substr( $html, $after_open, $close_pos['start_pos'] - $after_open );
+				$close_raw    = substr( $html, $close_pos['start_pos'], $close_pos['end_pos'] - $close_pos['start_pos'] );
+
+				$output .= $this->process_script_element(
+					$full_element,
+					$open_parsed,
+					$inner_body,
+					$close_raw,
+					$handle,
+					$enqueued_src
+				);
+				$pos     = $close_pos['end_pos'];
+				continue;
+			}
+
+			// 7. <iframe> element.
+			if ( $process_iframes && 'iframe' === $tag_name ) {
+				$open_parsed = $this->parse_opening_tag( $html, $lt, 6 );
+				if ( null === $open_parsed ) {
+					$output .= substr( $html, $lt );
+					break;
+				}
+				$after_open = $open_parsed['end_pos'];
+				if ( $open_parsed['self_closing'] ) {
+					$full_element = substr( $html, $lt, $after_open - $lt );
+					$output      .= $this->process_iframe_element( $full_element, $open_parsed, '', '' );
+					$pos          = $after_open;
+					continue;
+				}
+
+				$close_pos = $this->find_closing_tag( $html, 'iframe', $after_open );
+				if ( null === $close_pos ) {
+					$full_element = substr( $html, $lt, $after_open - $lt );
+					$output      .= $this->process_iframe_element( $full_element, $open_parsed, '', '' );
+					$pos          = $after_open;
+					continue;
+				}
+
+				$full_element = substr( $html, $lt, $close_pos['end_pos'] - $lt );
+				$inner_body   = substr( $html, $after_open, $close_pos['start_pos'] - $after_open );
+				$close_raw    = substr( $html, $close_pos['start_pos'], $close_pos['end_pos'] - $close_pos['start_pos'] );
+
+				$output .= $this->process_iframe_element( $full_element, $open_parsed, $inner_body, $close_raw );
+				$pos     = $close_pos['end_pos'];
+				continue;
+			}
+
+			// Any other tag: advance past '<'.
+			$output .= '<';
+			$pos     = $lt + 1;
 		}
 
-		if ( $has_iframe_rules ) {
-			$replaced_iframes = preg_replace_callback(
-				'/<iframe\b([^>]*)>([\s\S]*?)<\/iframe>/i',
-				array( $this, 'callback_iframe_tag' ),
-				$html
+		return $output;
+	}
+
+	/**
+	 * Quote-aware parser for an HTML opening tag starting at $start_pos (`<`).
+	 *
+	 * Handles double-quoted, single-quoted, unquoted, and boolean attributes,
+	 * including `>` characters inside quoted attribute values.
+	 *
+	 * @param string $html         Full HTML string.
+	 * @param int    $start_pos    Offset of `<`.
+	 * @param int    $tag_name_len Length of tag name.
+	 * @return array|null Parsed tag metadata or null if unclosed.
+	 */
+	private function parse_opening_tag( $html, $start_pos, $tag_name_len ) {
+		$len          = strlen( $html );
+		$cursor       = $start_pos + 1 + $tag_name_len;
+		$attrs        = array();
+		$attrs_by_key = array();
+		$self_closing = false;
+
+		while ( $cursor < $len ) {
+			// Skip whitespace.
+			while ( $cursor < $len && ctype_space( $html[ $cursor ] ) ) {
+				++$cursor;
+			}
+
+			if ( $cursor >= $len ) {
+				return null;
+			}
+
+			if ( '>' === $html[ $cursor ] ) {
+				return array(
+					'attrs'        => $attrs,
+					'attrs_by_key' => $attrs_by_key,
+					'end_pos'      => $cursor + 1,
+					'self_closing' => $self_closing,
+					'raw_open'     => substr( $html, $start_pos, ( $cursor + 1 ) - $start_pos ),
+				);
+			}
+
+			if ( '/' === $html[ $cursor ] ) {
+				if ( $cursor + 1 < $len && '>' === $html[ $cursor + 1 ] ) {
+					$self_closing = true;
+					return array(
+						'attrs'        => $attrs,
+						'attrs_by_key' => $attrs_by_key,
+						'end_pos'      => $cursor + 2,
+						'self_closing' => true,
+						'raw_open'     => substr( $html, $start_pos, ( $cursor + 2 ) - $start_pos ),
+					);
+				}
+				++$cursor;
+				continue;
+			}
+
+			// Parse attribute name.
+			$name_start = $cursor;
+			while ( $cursor < $len && ! ctype_space( $html[ $cursor ] ) && '=' !== $html[ $cursor ] && '>' !== $html[ $cursor ] && '/' !== $html[ $cursor ] ) {
+				++$cursor;
+			}
+
+			$raw_name = substr( $html, $name_start, $cursor - $name_start );
+			if ( '' === $raw_name ) {
+				++$cursor;
+				continue;
+			}
+			$name_lower = strtolower( $raw_name );
+
+			// Skip whitespace after attribute name.
+			$ws_pos = $cursor;
+			while ( $ws_pos < $len && ctype_space( $html[ $ws_pos ] ) ) {
+				++$ws_pos;
+			}
+
+			$has_value = false;
+			$value     = '';
+			$quote     = '';
+
+			if ( $ws_pos < $len && '=' === $html[ $ws_pos ] ) {
+				$has_value = true;
+				$cursor    = $ws_pos + 1;
+
+				while ( $cursor < $len && ctype_space( $html[ $cursor ] ) ) {
+					++$cursor;
+				}
+
+				if ( $cursor >= $len ) {
+					return null;
+				}
+
+				if ( '"' === $html[ $cursor ] || "'" === $html[ $cursor ] ) {
+					$quote     = $html[ $cursor ];
+					$val_start = $cursor + 1;
+					$close_q   = strpos( $html, $quote, $val_start );
+					if ( false === $close_q ) {
+						return null;
+					}
+					$value  = substr( $html, $val_start, $close_q - $val_start );
+					$cursor = $close_q + 1;
+				} else {
+					$val_start = $cursor;
+					while ( $cursor < $len && ! ctype_space( $html[ $cursor ] ) && '>' !== $html[ $cursor ] ) {
+						++$cursor;
+					}
+					$value = substr( $html, $val_start, $cursor - $val_start );
+				}
+			} else {
+				$cursor = $ws_pos;
+			}
+
+			$entry = array(
+				'raw_name'  => $raw_name,
+				'name'      => $name_lower,
+				'has_value' => $has_value,
+				'value'     => $value,
+				'quote'     => $quote,
 			);
-			if ( is_string( $replaced_iframes ) ) {
-				$html = $replaced_iframes;
+
+			$attrs[] = $entry;
+			if ( ! array_key_exists( $name_lower, $attrs_by_key ) ) {
+				$attrs_by_key[ $name_lower ] = $entry;
 			}
 		}
 
-		return $html;
+		return null;
 	}
 
 	/**
-	 * Regex callback for <script> tags in buffered HTML.
+	 * Find the matching closing tag (e.g. `</script>`) starting from $offset.
 	 *
-	 * @param array $matches Regex matches.
+	 * @param string $html     Full HTML string.
+	 * @param string $tag_name Lowercase tag name.
+	 * @param int    $offset   Starting search offset.
+	 * @return array|null Array with start_pos and end_pos, or null if not found.
+	 */
+	private function find_closing_tag( $html, $tag_name, $offset ) {
+		if ( preg_match( '/<\/' . preg_quote( $tag_name, '/' ) . '\s*>/i', $html, $match, PREG_OFFSET_CAPTURE, $offset ) ) {
+			return array(
+				'start_pos' => $match[0][1],
+				'end_pos'   => $match[0][1] + strlen( $match[0][0] ),
+			);
+		}
+		return null;
+	}
+
+	/**
+	 * Serialize a parsed attribute list back into an HTML attribute string.
+	 *
+	 * @param array $attrs Parsed attributes.
 	 * @return string
 	 */
-	private function callback_script_tag( $matches ) {
-		$full_tag = $matches[0];
-		$attrs    = $matches[1];
-		$content  = $matches[2];
+	private function serialize_attributes( array $attrs ) {
+		$out = '';
+		foreach ( $attrs as $attr ) {
+			if ( ! $attr['has_value'] ) {
+				$out .= ' ' . $attr['raw_name'];
+			} else {
+				$q    = ( "'" === $attr['quote'] ) ? "'" : '"';
+				$val  = $attr['value'];
+				if ( '' === $attr['quote'] ) {
+					$val = esc_attr( $val );
+				} elseif ( '"' === $q && false !== strpos( $val, '"' ) ) {
+					$val = str_replace( '"', '&quot;', $val );
+				} elseif ( "'" === $q && false !== strpos( $val, "'" ) ) {
+					$val = str_replace( "'", '&#039;', $val );
+				}
+				$out .= ' ' . $attr['raw_name'] . '=' . $q . $val . $q;
+			}
+		}
+		return $out;
+	}
 
-		if ( $this->is_exempt_script( $full_tag ) ) {
-			return $full_tag;
+	/**
+	 * Process a single parsed <script> element.
+	 *
+	 * @param string $full_element Original full <script>...</script> string.
+	 * @param array  $open_parsed  Parsed opening tag.
+	 * @param string $inner_body   Script body content.
+	 * @param string $close_raw    Original closing tag.
+	 * @param string $handle       Optional WP script handle.
+	 * @param string $enqueued_src Optional WP enqueued src.
+	 * @return string
+	 */
+	private function process_script_element( $full_element, array $open_parsed, $inner_body, $close_raw, $handle, $enqueued_src ) {
+		$attrs_by_key = $open_parsed['attrs_by_key'];
+
+		if ( $this->is_exempt_script_attrs( $attrs_by_key ) ) {
+			return $full_element;
 		}
 
-		// Ignore non-executable data scripts such as JSON-LD, templates, import maps, or speculation rules (quoted or unquoted).
-		if ( preg_match( '/(?<=[\s])type\s*=\s*(?:["\']\s*(application\/(?:ld\+)?json|text\/plain|text\/html|text\/template|importmap|speculationrules)\s*["\']|(application\/(?:ld\+)?json|text\/plain|text\/html|text\/template|importmap|speculationrules)(?=[\s>]|$))/i', $attrs ) ) {
-			return $full_tag;
+		// Ignore non-executable data scripts (JSON-LD, templates, import maps, speculation rules).
+		$original_type = '';
+		if ( isset( $attrs_by_key['type'] ) ) {
+			$original_type = strtolower( trim( $attrs_by_key['type']['value'] ) );
+			if ( in_array( $original_type, self::NON_EXECUTABLE_SCRIPT_TYPES, true ) ) {
+				return $full_element;
+			}
 		}
 
-		$matched_rule = $this->match_script_rule( '', $attrs . "\n" . $content );
+		$src_attr     = isset( $attrs_by_key['src'] ) ? $attrs_by_key['src']['value'] : '';
+		$match_source = $enqueued_src . ' ' . $src_attr . ' ' . $open_parsed['raw_open'] . "\n" . $inner_body;
+		$matched_rule = $this->match_script_rule( $handle, $match_source );
+
 		if ( ! $matched_rule ) {
-			return $full_tag;
+			return $full_element;
 		}
 
-		return $this->rewrite_script_tag( $full_tag, $matched_rule );
+		$new_attrs = array();
+		$has_async = false;
+		$has_defer = false;
+
+		foreach ( $open_parsed['attrs'] as $attr ) {
+			if ( 'type' === $attr['name'] ) {
+				continue;
+			}
+			if ( 'async' === $attr['name'] ) {
+				$has_async = true;
+				continue;
+			}
+			if ( 'defer' === $attr['name'] ) {
+				$has_defer = true;
+				continue;
+			}
+			if ( 'src' === $attr['name'] ) {
+				$new_attrs[] = array(
+					'raw_name'  => 'data-consent-src',
+					'name'      => 'data-consent-src',
+					'has_value' => true,
+					'value'     => $attr['value'],
+					'quote'     => '"',
+				);
+				continue;
+			}
+			$new_attrs[] = $attr;
+		}
+
+		$prefix_attrs = array(
+			array(
+				'raw_name'  => 'type',
+				'name'      => 'type',
+				'has_value' => true,
+				'value'     => 'text/plain',
+				'quote'     => '"',
+			),
+			array(
+				'raw_name'  => 'data-consent-category',
+				'name'      => 'data-consent-category',
+				'has_value' => true,
+				'value'     => esc_attr( $matched_rule['category'] ),
+				'quote'     => '"',
+			),
+			array(
+				'raw_name'  => 'data-consent-rule',
+				'name'      => 'data-consent-rule',
+				'has_value' => true,
+				'value'     => esc_attr( $matched_rule['id'] ),
+				'quote'     => '"',
+			),
+		);
+
+		if ( 'module' === $original_type ) {
+			$prefix_attrs[] = array(
+				'raw_name'  => 'data-consent-original-type',
+				'name'      => 'data-consent-original-type',
+				'has_value' => true,
+				'value'     => 'module',
+				'quote'     => '"',
+			);
+		}
+		if ( $has_async ) {
+			$prefix_attrs[] = array(
+				'raw_name'  => 'data-consent-async',
+				'name'      => 'data-consent-async',
+				'has_value' => true,
+				'value'     => 'true',
+				'quote'     => '"',
+			);
+		}
+		if ( $has_defer ) {
+			$prefix_attrs[] = array(
+				'raw_name'  => 'data-consent-defer',
+				'name'      => 'data-consent-defer',
+				'has_value' => true,
+				'value'     => 'true',
+				'quote'     => '"',
+			);
+		}
+
+		return '<script' . $this->serialize_attributes( array_merge( $prefix_attrs, $new_attrs ) ) . '>' . $inner_body . $close_raw;
 	}
 
 	/**
-	 * Regex callback for <iframe> tags in buffered HTML.
+	 * Process a single parsed <iframe> element, gating both `src` and `srcdoc`.
 	 *
-	 * @param array $matches Regex matches.
+	 * @param string $full_element Original full <iframe>...</iframe> string.
+	 * @param array  $open_parsed  Parsed opening tag.
+	 * @param string $inner_body   Inner fallback HTML.
+	 * @param string $close_raw    Original closing tag.
 	 * @return string
 	 */
-	private function callback_iframe_tag( $matches ) {
-		$full_tag = $matches[0];
-		$attrs    = $matches[1];
+	private function process_iframe_element( $full_element, array $open_parsed, $inner_body, $close_raw ) {
+		$attrs_by_key = $open_parsed['attrs_by_key'];
 
-		if ( false !== stripos( $attrs, 'data-consent-category' ) || false !== stripos( $attrs, 'data-consent-ignore' ) ) {
-			return $full_tag;
+		// Exempt only via actual opening-tag attributes.
+		if ( isset( $attrs_by_key['data-consent-category'] ) || $this->has_ignore_attribute( $attrs_by_key ) ) {
+			return $full_element;
 		}
 
-		$matched_rule = null;
+		$src_val    = isset( $attrs_by_key['src'] ) ? $attrs_by_key['src']['value'] : '';
+		$srcdoc_val = isset( $attrs_by_key['srcdoc'] ) ? $attrs_by_key['srcdoc']['value'] : '';
+
+		if ( '' === $src_val && '' === $srcdoc_val ) {
+			return $full_element;
+		}
+
+		$match_haystack = $src_val . "\n" . $srcdoc_val;
+		$matched_rule   = null;
+
 		foreach ( $this->get_active_rules() as $rule ) {
 			if ( 'iframe' !== ( $rule['match_type'] ?? '' ) ) {
 				continue;
 			}
 			foreach ( $rule['tokens'] as $token ) {
-				if ( false !== stripos( $attrs, $token ) ) {
+				if ( false !== stripos( $match_haystack, $token ) ) {
 					$matched_rule = $rule;
 					break 2;
 				}
@@ -236,52 +747,138 @@ class Consent_Guard_Script_Blocker {
 		}
 
 		if ( ! $matched_rule ) {
-			return $full_tag;
+			return $full_element;
 		}
 
-		$category = esc_attr( $matched_rule['category'] );
-		$rule_id  = esc_attr( $matched_rule['id'] );
+		$new_attrs  = array();
+		$added_src  = false;
 
-		// Replace src attribute inside the opening <iframe> tag only (supports quoted and unquoted src, avoids data-src).
-		$rewritten_attrs = preg_replace_callback(
-			'/(?<=[\s])src\s*=\s*(?:(["\'])([^"\']*)\1|([^\s"\'<>`]+))/i',
-			function ( $src_match ) use ( $category, $rule_id ) {
-				$raw_src = '' !== $src_match[1] ? $src_match[2] : $src_match[3];
-				return 'src="about:blank" data-consent-src="' . esc_attr( $raw_src ) . '" data-consent-category="' . $category . '" data-consent-rule="' . $rule_id . '"';
-			},
-			$attrs,
-			1
+		foreach ( $open_parsed['attrs'] as $attr ) {
+			if ( 'src' === $attr['name'] ) {
+				$added_src   = true;
+				$new_attrs[] = array(
+					'raw_name'  => 'src',
+					'name'      => 'src',
+					'has_value' => true,
+					'value'     => 'about:blank',
+					'quote'     => '"',
+				);
+				$new_attrs[] = array(
+					'raw_name'  => 'data-consent-src',
+					'name'      => 'data-consent-src',
+					'has_value' => true,
+					'value'     => $attr['value'],
+					'quote'     => '"',
+				);
+				continue;
+			}
+
+			if ( 'srcdoc' === $attr['name'] ) {
+				$new_attrs[] = array(
+					'raw_name'  => 'data-consent-srcdoc',
+					'name'      => 'data-consent-srcdoc',
+					'has_value' => true,
+					'value'     => $attr['value'],
+					'quote'     => '"',
+				);
+				continue;
+			}
+
+			$new_attrs[] = $attr;
+		}
+
+		if ( ! $added_src ) {
+			array_unshift(
+				$new_attrs,
+				array(
+					'raw_name'  => 'src',
+					'name'      => 'src',
+					'has_value' => true,
+					'value'     => 'about:blank',
+					'quote'     => '"',
+				)
+			);
+		}
+
+		$new_attrs[] = array(
+			'raw_name'  => 'data-consent-category',
+			'name'      => 'data-consent-category',
+			'has_value' => true,
+			'value'     => esc_attr( $matched_rule['category'] ),
+			'quote'     => '"',
+		);
+		$new_attrs[] = array(
+			'raw_name'  => 'data-consent-rule',
+			'name'      => 'data-consent-rule',
+			'has_value' => true,
+			'value'     => esc_attr( $matched_rule['id'] ),
+			'quote'     => '"',
 		);
 
-		if ( ! is_string( $rewritten_attrs ) || $rewritten_attrs === $attrs ) {
-			return $full_tag;
-		}
-
-		return '<iframe' . $rewritten_attrs . '>' . $matches[2] . '</iframe>';
+		$close_suffix = $open_parsed['self_closing'] ? ' />' : '>' . $inner_body . $close_raw;
+		return '<iframe' . $this->serialize_attributes( $new_attrs ) . $close_suffix;
 	}
 
 	/**
-	 * Check whether a script tag or handle must never be blocked.
+	 * Check if a WordPress script handle is exempt from blocking.
 	 *
-	 * @param string $tag    HTML script tag.
-	 * @param string $handle Optional WP script handle.
+	 * @param string $handle Script handle.
 	 * @return bool
 	 */
-	private function is_exempt_script( $tag, $handle = '' ) {
-		$exempt_handles = array(
-			'consent-guard-frontend',
-			'wp-consent-api',
-		);
+	private function is_exempt_handle( $handle ) {
+		if ( ! is_string( $handle ) || '' === $handle ) {
+			return false;
+		}
+		return in_array( $handle, array( 'consent-guard-frontend', 'wp-consent-api' ), true );
+	}
 
-		if ( $handle && in_array( $handle, $exempt_handles, true ) ) {
+	/**
+	 * Check whether an opening tag has an active `data-consent-ignore` attribute.
+	 *
+	 * @param array $attrs_by_key Parsed opening-tag attributes keyed by lowercase name.
+	 * @return bool
+	 */
+	private function has_ignore_attribute( array $attrs_by_key ) {
+		if ( ! isset( $attrs_by_key['data-consent-ignore'] ) ) {
+			return false;
+		}
+		$attr = $attrs_by_key['data-consent-ignore'];
+		if ( ! $attr['has_value'] ) {
+			return true;
+		}
+		$val = strtolower( trim( $attr['value'] ) );
+		return ! in_array( $val, array( 'false', '0', 'no' ), true );
+	}
+
+	/**
+	 * Check whether a <script> opening tag's attributes mark it as exempt.
+	 *
+	 * Inspects opening-tag attributes ONLY (never script body text).
+	 *
+	 * @param array $attrs_by_key Parsed opening-tag attributes keyed by lowercase name.
+	 * @return bool
+	 */
+	private function is_exempt_script_attrs( array $attrs_by_key ) {
+		if ( $this->has_ignore_attribute( $attrs_by_key ) ) {
 			return true;
 		}
 
-		if ( false !== stripos( $tag, 'data-consent-ignore' ) ||
-			false !== stripos( $tag, 'data-consent-category' ) ||
-			false !== stripos( $tag, 'consent-guard-gcm-default' ) ||
-			false !== stripos( $tag, 'consent-guard-frontend' ) ) {
+		if ( isset( $attrs_by_key['data-consent-category'] ) ) {
 			return true;
+		}
+
+		if ( isset( $attrs_by_key['id'] ) ) {
+			$id = strtolower( trim( $attrs_by_key['id']['value'] ) );
+			if ( in_array( $id, array( 'consent-guard-gcm-default', 'consent-guard-frontend', 'consent-guard-frontend-js' ), true ) ) {
+				return true;
+			}
+		}
+
+		if ( isset( $attrs_by_key['src'] ) ) {
+			$src = $attrs_by_key['src']['value'];
+			if ( false !== stripos( $src, 'consent-guard/assets/js/frontend.js' ) ) {
+				return true;
+			}
 		}
 
 		return false;
@@ -290,7 +887,7 @@ class Consent_Guard_Script_Blocker {
 	/**
 	 * Match a handle or script content/attributes against active rules.
 	 *
-	 * @param string $handle  Script handle.
+	 * @param string $handle   Script handle.
 	 * @param string $haystack Tag + inline content.
 	 * @return array|null
 	 */
@@ -322,65 +919,5 @@ class Consent_Guard_Script_Blocker {
 		}
 
 		return null;
-	}
-
-	/**
-	 * Rewrite an executable <script> tag into a consent-gated text/plain tag.
-	 *
-	 * @param string $tag  Original script tag.
-	 * @param array  $rule Matched rule.
-	 * @return string
-	 */
-	private function rewrite_script_tag( $tag, array $rule ) {
-		$category = esc_attr( $rule['category'] );
-		$rule_id  = esc_attr( $rule['id'] );
-
-		$rewritten = preg_replace_callback(
-			'/<script\b([^>]*)>/i',
-			function ( $open_match ) use ( $category, $rule_id ) {
-				$attrs = $open_match[1];
-
-				// Skip individual script tags that are already gated, exempt, or non-executable data blocks.
-				if ( false !== stripos( $attrs, 'data-consent-ignore' ) ||
-					false !== stripos( $attrs, 'data-consent-category' ) ||
-					preg_match( '/(?<=[\s])type\s*=\s*(?:["\']\s*(application\/(?:ld\+)?json|text\/plain|text\/html|text\/template|importmap|speculationrules)\s*["\']|(application\/(?:ld\+)?json|text\/plain|text\/html|text\/template|importmap|speculationrules)(?=[\s>]|$))/i', $attrs ) ) {
-					return $open_match[0];
-				}
-
-				// Preserve original type if it was a module (supports quoted and unquoted type; avoids data-type).
-				$original_type = '';
-				if ( preg_match( '/(?<=[\s])type\s*=\s*(?:(["\'])([^"\']*)\1|([^\s"\'=<>`]+))/i', $attrs, $type_match ) ) {
-					$original_type = trim( '' !== $type_match[1] ? $type_match[2] : $type_match[3] );
-					$attrs_no_type = preg_replace( '/(?<=[\s])type\s*=\s*(?:(["\'])[^"\']*\1|[^\s"\'=<>`]+)/i', '', $attrs );
-					if ( is_string( $attrs_no_type ) ) {
-						$attrs = $attrs_no_type;
-					}
-				}
-
-				// Rename src -> data-consent-src so the browser does not prefetch/execute it (supports quoted and unquoted src; avoids data-src).
-				$attrs_no_src = preg_replace_callback(
-					'/(?<=[\s])src\s*=\s*(?:(["\'])([^"\']*)\1|([^\s"\'<>`]+))/i',
-					function ( $src_match ) {
-						$raw_src = '' !== $src_match[1] ? $src_match[2] : $src_match[3];
-						return 'data-consent-src="' . esc_attr( $raw_src ) . '"';
-					},
-					$attrs,
-					1
-				);
-				if ( is_string( $attrs_no_src ) ) {
-					$attrs = $attrs_no_src;
-				}
-
-				$extra = ' type="text/plain" data-consent-category="' . $category . '" data-consent-rule="' . $rule_id . '"';
-				if ( 'module' === strtolower( $original_type ) ) {
-					$extra .= ' data-consent-original-type="module"';
-				}
-
-				return '<script' . $extra . $attrs . '>';
-			},
-			$tag
-		);
-
-		return is_string( $rewritten ) ? $rewritten : $tag;
 	}
 }

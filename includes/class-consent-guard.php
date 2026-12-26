@@ -70,16 +70,40 @@ class Consent_Guard {
 		// Declare WP Consent API registration early without triggering early textdomain loading.
 		add_filter( 'wp_consent_api_registered_' . CONSENT_GUARD_BASENAME, array( $this, 'filter_wp_consent_api_registered' ) );
 
-		// Clear cached settings whenever the option changes.
-		add_action( 'update_option_' . Consent_Guard_Settings::OPTION_NAME, array( 'Consent_Guard_Settings', 'clear_cache' ) );
-		add_action( 'add_option_' . Consent_Guard_Settings::OPTION_NAME, array( 'Consent_Guard_Settings', 'clear_cache' ) );
-		add_action( 'delete_option_' . Consent_Guard_Settings::OPTION_NAME, array( 'Consent_Guard_Settings', 'clear_cache' ) );
+		// Clear cached settings and rules whenever the option changes or Multisite blog switches.
+		add_action( 'update_option_' . Consent_Guard_Settings::OPTION_NAME, array( $this, 'on_settings_changed' ) );
+		add_action( 'add_option_' . Consent_Guard_Settings::OPTION_NAME, array( $this, 'on_settings_changed' ) );
+		add_action( 'delete_option_' . Consent_Guard_Settings::OPTION_NAME, array( $this, 'on_settings_changed' ) );
+		add_action( 'switch_blog', array( $this, 'on_switch_blog' ) );
 
 		$this->rest_api       = new Consent_Guard_REST_API();
 		$this->script_blocker = new Consent_Guard_Script_Blocker();
 		$this->integrations   = new Consent_Guard_Integrations();
 		$this->frontend       = new Consent_Guard_Frontend();
 		$this->admin          = new Consent_Guard_Admin();
+	}
+
+	/**
+	 * Clear in-memory caches when plugin settings change.
+	 *
+	 * @return void
+	 */
+	public function on_settings_changed() {
+		Consent_Guard_Settings::clear_cache();
+		if ( $this->script_blocker ) {
+			$this->script_blocker->clear_rules_cache();
+		}
+	}
+
+	/**
+	 * Clear cached rules when switching blogs in a Multisite network.
+	 *
+	 * @return void
+	 */
+	public function on_switch_blog() {
+		if ( $this->script_blocker ) {
+			$this->script_blocker->clear_rules_cache();
+		}
 	}
 
 	/**

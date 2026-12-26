@@ -1,10 +1,10 @@
 === ConsentGuard — GDPR & CCPA Cookie Consent ===
-Contributors: consentguard
+Contributors: mayankmittal123
 Tags: gdpr, ccpa, cookie consent, google consent mode, wp consent api, privacy
 Requires at least: 6.0
 Tested up to: 6.7
 Requires PHP: 7.4
-Stable tag: 1.0.6
+Stable tag: 1.0.7
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -14,15 +14,17 @@ Complete GDPR & CCPA cookie consent plugin with granular categories, prior scrip
 
 ConsentGuard gives WordPress sites a lightweight, self-hosted consent management platform with zero third-party SaaS dependencies.
 
+Source & Issue Tracker: https://github.com/Mayank-Mittal123/Consent-Plugin
+
 = Key Features =
 
-* **Full GDPR & CCPA Compliance**: Supports GDPR opt-in, CCPA opt-out ("Do Not Sell or Share My Personal Information"), or Dual GDPR + CCPA mode.
+* **Full GDPR & CCPA Compliance**: Supports GDPR opt-in, CCPA opt-out ("Do Not Sell or Share My Personal Information"), or Dual GDPR + CCPA mode, with consistent server- and client-side Global Privacy Control (GPC) enforcement.
 * **Granular Consent Categories**: Necessary (always active), Preferences, Analytics, and Marketing with customizable titles and descriptions.
-* **Prior Script & Iframe Blocking**: Automatically blocks matching enqueued scripts and inline/HTML `<script>` or `<iframe>` tags until consent is granted, then executes them seamlessly without requiring a page reload.
+* **Prior Script & Iframe Blocking**: Uses an HTML-aware tokenizer to automatically block matching enqueued scripts and inline/HTML `<script>` or `<iframe>` tags (including both `src` and `srcdoc`) until consent is granted, then executes them in dependency order.
 * **Google Consent Mode v2**: Emits default consent signals early in `<head>` (`ad_storage`, `ad_user_data`, `ad_personalization`, `analytics_storage`, `functionality_storage`, `personalization_storage`, `security_storage`) and dynamically pushes updates via `gtag('consent', 'update', ...)` and `dataLayer`.
 * **WP Consent API Compatibility**: Automatically registers with the official WP Consent API plugin and synchronizes consent states in real time.
-* **Consent Audit Log**: Stores anonymized, tamper-evident consent records (salted SHA-256 IP hash, consent UUID, version, categories, action, timestamp) in a dedicated database table with admin filtering, CSV export, and automatic retention cleanup.
-* **Customizable UI & Shortcodes**: Configure layout position, colors, copy, privacy policy link, floating reopen trigger, and embed `[consent_guard_settings]` or `[consent_guard_do_not_sell]` anywhere on your site.
+* **Consent Audit Log**: Stores anonymized, privacy-minimized consent records (salted SHA-256 IP hash, consent UUID, version, categories, action, query-stripped page URL, timestamp) in a dedicated database table with admin filtering, keyset-paginated CSV export, and automatic retention cleanup.
+* **Customizable UI & Shortcodes**: Configure layout position, colors, copy, privacy policy link, persistent floating Cookie Settings reopen button (enabled by default), and embed `[consent_guard_settings]`, `[consent_guard_do_not_sell]`, or `[consent_guard_status]` anywhere on your site.
 
 == Installation ==
 
@@ -40,13 +42,22 @@ ConsentGuard gives WordPress sites a lightweight, self-hosted consent management
 
 = How do I manually tag a custom script for consent blocking? =
 
-Add `type="text/plain"` and `data-consent-category="analytics"` (or `preferences` / `marketing`) to any `<script>` tag. ConsentGuard will automatically execute it as soon as the visitor consents to that category.
+Add `type="text/plain"` and `data-consent-category="analytics"` (or `preferences` / `marketing`) to any `<script>` tag. ConsentGuard will automatically execute it as soon as the visitor consents to that category — including elements added dynamically to the DOM after page load.
 
-= Does ConsentGuard store raw visitor IP addresses? =
+= What are the script-blocking coverage boundaries? =
 
-No. Before saving any record to the consent audit log, ConsentGuard hashes the visitor IP with a site-specific cryptographic salt (`SHA-256`) so records remain verifiable without storing raw PII.
+ConsentGuard's prior blocker gates WordPress-enqueued scripts, server-rendered `<script>` and `<iframe>` tags (both `src` and `srcdoc`), and dynamically inserted elements carrying `data-consent-category`. Third-party scripts dynamically injected at runtime by external tag managers (such as Google Tag Manager containers), standalone tracking `<img>` pixels, or unconfigured third-party domains should be governed via Google Consent Mode v2 triggers inside GTM or by adding custom rules in **ConsentGuard > Script Blocking**. For already-executed third-party runtimes, ConsentGuard clears known first-party tracker cookies, dispatches `consentGuardRevoked`, and reloads the page on revocation by default (`reload_on_revoke`).
+
+= Does ConsentGuard store raw visitor IP addresses or URL query parameters? =
+
+No. Before saving any record to the consent audit log, ConsentGuard hashes the visitor IP with a site-specific cryptographic salt (`SHA-256`) and strips query strings, fragments, and credentials from recorded page URLs so personal data or tokens in URLs are never retained.
 
 == Changelog ==
+
+= 1.0.7 =
+* Consent & GPC enforcement: unified server- and client-side Global Privacy Control (GPC) enforcement so saved cookies and Accept All cannot override an active GPC signal; strict consent cookie validation (ID format, version, integer timestamp, expiry window, strict booleans) failing closed on stale or malformed state; fixed allowlist + own-property checks rejecting unknown or inherited prototype category names; enabled persistent Cookie Settings reopen button and reload-on-revoke by default, plus best-effort first-party tracker cookie cleanup and `consentGuardRevoked` event on withdrawal.
+* Script & iframe blocker hardening: replaced whole-HTML regexes with a linear-time HTML-aware tokenizer preserving comments, `<textarea>`, `<style>`, `<title>`, `<xmp>`, `<noscript>`, and `<template>` verbatim and safely handling quoted `>` attributes; restricted `data-consent-ignore` and exemption checks to opening-tag attributes only; gated both `src` and `srcdoc` on `<iframe>` elements; excluded non-HTML HTTP responses; canceled queued scripts on consent change (`consentGeneration` recheck); replaced script placeholders cleanly to eliminate duplicate IDs; added `module`, `nomodule`, `async`, `defer`, CSP `nonce`, and dynamic `MutationObserver` support; improved keyboard focus trapping and focus restoration for both preferences modal and centered-modal banner.
+* REST API, database, settings & compatibility: stripped query strings and fragments from audit URLs on both client and server; enforced full normalized origin validation (scheme, host, effective port); rejected non-boolean category values and contradictory action/category payloads; added payload size cap, per-consent-ID burst limit, and atomic object-cache rate limiting; separated tab-specific vs programmatic full-object settings sanitization; switched CSV export to keyset pagination; verified schema columns and indexes on install/upgrade (MySQL & SQLite); returned explicit database status and admin error notices on purge/clear failures; added per-blog Multisite settings cache isolation, subdirectory cookie path scoping, and `wp_initialize_site` auto-provisioning; regenerated complete `.pot` translation template and updated plugin metadata.
 
 = 1.0.6 =
 * Security hardening: prevent PHP 8+ TypeError DoS from malformed array cookies and POST settings inputs, add `Sec-Fetch-Site: cross-site` rejection and fixed-window rate limiting on the REST audit log endpoint, return proper HTTP 403/405/500 error status codes, and re-validate CSS hex colors on output.

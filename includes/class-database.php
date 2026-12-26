@@ -12,6 +12,35 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Consent_Guard_Database {
 
 	/**
+	 * Expected schema columns for verification on install/upgrade.
+	 *
+	 * @var string[]
+	 */
+	const EXPECTED_COLUMNS = array(
+		'id',
+		'consent_id',
+		'consent_version',
+		'ip_hash',
+		'user_agent_hash',
+		'compliance_mode',
+		'action',
+		'categories',
+		'page_url',
+		'created_at',
+	);
+
+	/**
+	 * Expected secondary indexes for verification on install/upgrade.
+	 *
+	 * @var string[]
+	 */
+	const EXPECTED_INDEXES = array(
+		'idx_consent_id',
+		'idx_created_at',
+		'idx_action',
+	);
+
+	/**
 	 * Get full prefixed table name.
 	 *
 	 * @return string
@@ -22,9 +51,97 @@ class Consent_Guard_Database {
 	}
 
 	/**
-	 * Create or update the consent audit log table.
+	 * Verify that the consent log table exists with all expected columns and indexes.
 	 *
-	 * @return void
+	 * Supports both MySQL/MariaDB (`SHOW COLUMNS` / `SHOW INDEX`) and SQLite
+	 * (`PRAGMA table_info` / `PRAGMA index_list`).
+	 *
+	 * @return bool
+	 */
+	public static function verify_schema() {
+		global $wpdb;
+
+		$table_name   = self::get_table_name();
+		$table_exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_name ) );
+		if ( $table_exists !== $table_name ) {
+			return false;
+		}
+
+		// Verify all expected columns exist.
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$col_rows = $wpdb->get_results( "SHOW COLUMNS FROM `{$table_name}`", ARRAY_A );
+		$columns  = array();
+		if ( is_array( $col_rows ) && ! empty( $col_rows ) ) {
+			foreach ( $col_rows as $row ) {
+				if ( isset( $row['Field'] ) ) {
+					$columns[] = strtolower( (string) $row['Field'] );
+				} elseif ( isset( $row['name'] ) ) {
+					$columns[] = strtolower( (string) $row['name'] );
+				}
+			}
+		} else {
+			// Fallback for SQLite environments where SHOW COLUMNS may not be translated.
+			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			$pragma_cols = $wpdb->get_results( "PRAGMA table_info(`{$table_name}`)", ARRAY_A );
+			if ( is_array( $pragma_cols ) ) {
+				foreach ( $pragma_cols as $row ) {
+					if ( isset( $row['name'] ) ) {
+						$columns[] = strtolower( (string) $row['name'] );
+					}
+				}
+			}
+		}
+
+		foreach ( self::EXPECTED_COLUMNS as $expected_col ) {
+			if ( ! in_array( $expected_col, $columns, true ) ) {
+				return false;
+			}
+		}
+
+		// Verify secondary indexes exist.
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$idx_rows = $wpdb->get_results( "SHOW INDEX FROM `{$table_name}`", ARRAY_A );
+		$indexes  = array();
+		if ( is_array( $idx_rows ) && ! empty( $idx_rows ) ) {
+			foreach ( $idx_rows as $row ) {
+				if ( isset( $row['Key_name'] ) ) {
+					$indexes[] = strtolower( (string) $row['Key_name'] );
+				} elseif ( isset( $row['name'] ) ) {
+					$indexes[] = strtolower( (string) $row['name'] );
+				}
+			}
+		} else {
+			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			$pragma_idx = $wpdb->get_results( "PRAGMA index_list(`{$table_name}`)", ARRAY_A );
+			if ( is_array( $pragma_idx ) ) {
+				foreach ( $pragma_idx as $row ) {
+					if ( isset( $row['name'] ) ) {
+						$indexes[] = strtolower( (string) $row['name'] );
+					}
+				}
+			}
+		}
+
+		foreach ( self::EXPECTED_INDEXES as $expected_idx ) {
+			$found = false;
+			foreach ( $indexes as $idx_name ) {
+				if ( $idx_name === $expected_idx || false !== strpos( $idx_name, $expected_idx ) ) {
+					$found = true;
+					break;
+				}
+			}
+			if ( ! $found ) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Create or update the consent audit log table and verify its schema.
+	 *
+	 * @return bool True if table, columns, and indexes are verified present.
 	 */
 	public static function create_table() {
 		global $wpdb;
@@ -52,10 +169,12 @@ class Consent_Guard_Database {
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 		dbDelta( $sql );
 
-		$table_exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_name ) );
-		if ( $table_exists === $table_name ) {
+		$verified = self::verify_schema();
+		if ( $verified ) {
 			update_option( 'consent_guard_db_version', CONSENT_GUARD_DB_VERSION );
 		}
+
+		return $verified;
 	}
 
 	/**
@@ -92,6 +211,49 @@ class Consent_Guard_Database {
 	 */
 	public static function anonymize_hash( $value ) {
 		return hash_hmac( 'sha256', (string) $value, self::get_salt() );
+	}
+
+	/**
+	 * Strip query strings, fragments, and userinfo from a page URL before audit storage.
+	 *
+	 * Prevents personal data, session tokens, or tracking parameters in query/hash
+	 * segments from being persisted in consent audit logs.
+	 *
+	 * @param string $url Raw page URL.
+	 * @return string Privacy-minimized URL (`scheme://host[:port][path]`) or empty string.
+	 */
+	public static function sanitize_audit_url( $url ) {
+		if ( ! is_string( $url ) ) {
+			return '';
+		}
+
+		$trimmed = trim( $url );
+		if ( '' === $trimmed ) {
+			return '';
+		}
+
+		$parts = wp_parse_url( $trimmed );
+		if ( ! is_array( $parts ) || empty( $parts['scheme'] ) || empty( $parts['host'] ) ) {
+			return '';
+		}
+
+		$scheme = strtolower( (string) $parts['scheme'] );
+		if ( ! in_array( $scheme, array( 'http', 'https' ), true ) ) {
+			return '';
+		}
+
+		$host = strtolower( (string) $parts['host'] );
+		$port = isset( $parts['port'] ) ? ':' . (int) $parts['port'] : '';
+		$path = isset( $parts['path'] ) ? (string) $parts['path'] : '/';
+
+		// Strip any residual '?' or '#' if malformed input bypassed parsing.
+		$path = preg_replace( '/[?#].*$/', '', $path );
+		if ( ! is_string( $path ) || '' === $path ) {
+			$path = '/';
+		}
+
+		$rebuilt = $scheme . '://' . $host . $port . $path;
+		return substr( esc_url_raw( $rebuilt, array( 'http', 'https' ) ), 0, 500 );
 	}
 
 	/**
@@ -162,9 +324,9 @@ class Consent_Guard_Database {
 		$categories = isset( $data['categories'] ) && is_array( $data['categories'] ) ? $data['categories'] : array();
 		$normalized = array(
 			'necessary'   => true,
-			'preferences' => ! empty( $categories['preferences'] ),
-			'analytics'   => ! empty( $categories['analytics'] ),
-			'marketing'   => ! empty( $categories['marketing'] ),
+			'preferences' => isset( $categories['preferences'] ) && true === $categories['preferences'],
+			'analytics'   => isset( $categories['analytics'] ) && true === $categories['analytics'],
+			'marketing'   => isset( $categories['marketing'] ) && true === $categories['marketing'],
 		);
 
 		$encoded_categories = wp_json_encode( $normalized );
@@ -187,7 +349,7 @@ class Consent_Guard_Database {
 				'compliance_mode' => substr( sanitize_key( $raw_mode ), 0, 16 ),
 				'action'          => substr( sanitize_key( $raw_action ), 0, 32 ),
 				'categories'      => $encoded_categories,
-				'page_url'        => substr( esc_url_raw( $raw_url ), 0, 500 ),
+				'page_url'        => self::sanitize_audit_url( $raw_url ),
 				'created_at'      => current_time( 'mysql', true ),
 			),
 			array( '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s' )
@@ -197,7 +359,38 @@ class Consent_Guard_Database {
 	}
 
 	/**
-	 * Query consent audit logs with pagination and filters.
+	 * Build WHERE clause and parameters for log queries.
+	 *
+	 * @param array $args Filter arguments (`search`, `action`).
+	 * @return array{where_sql: string, params: array}
+	 */
+	private static function build_log_where( array $args ) {
+		global $wpdb;
+
+		$where  = array( '1=1' );
+		$params = array();
+
+		if ( ! empty( $args['search'] ) && is_string( $args['search'] ) ) {
+			$like     = '%' . $wpdb->esc_like( $args['search'] ) . '%';
+			$where[]  = '(consent_id LIKE %s OR ip_hash LIKE %s OR page_url LIKE %s)';
+			$params[] = $like;
+			$params[] = $like;
+			$params[] = $like;
+		}
+
+		if ( ! empty( $args['action'] ) && is_string( $args['action'] ) ) {
+			$where[]  = 'action = %s';
+			$params[] = sanitize_key( $args['action'] );
+		}
+
+		return array(
+			'where_sql' => implode( ' AND ', $where ),
+			'params'    => $params,
+		);
+	}
+
+	/**
+	 * Query consent audit logs with pagination and filters (for admin table view).
 	 *
 	 * @param array $args Query arguments.
 	 * @return array{items: array, total: int}
@@ -213,27 +406,14 @@ class Consent_Guard_Database {
 		);
 		$args     = wp_parse_args( $args, $defaults );
 
-		$table  = self::get_table_name();
-		$where  = array( '1=1' );
-		$params = array();
+		$table     = self::get_table_name();
+		$built     = self::build_log_where( $args );
+		$where_sql = $built['where_sql'];
+		$params    = $built['params'];
 
-		if ( ! empty( $args['search'] ) ) {
-			$like     = '%' . $wpdb->esc_like( $args['search'] ) . '%';
-			$where[]  = '(consent_id LIKE %s OR ip_hash LIKE %s OR page_url LIKE %s)';
-			$params[] = $like;
-			$params[] = $like;
-			$params[] = $like;
-		}
-
-		if ( ! empty( $args['action'] ) ) {
-			$where[]  = 'action = %s';
-			$params[] = sanitize_key( $args['action'] );
-		}
-
-		$where_sql = implode( ' AND ', $where );
-		$page      = max( 1, absint( $args['page'] ) );
-		$per_page  = max( 1, min( 500, absint( $args['per_page'] ) ) );
-		$offset    = ( $page - 1 ) * $per_page;
+		$page     = max( 1, absint( $args['page'] ) );
+		$per_page = max( 1, min( 500, absint( $args['per_page'] ) ) );
+		$offset   = ( $page - 1 ) * $per_page;
 
 		$count_sql = "SELECT COUNT(*) FROM {$table} WHERE {$where_sql}";
 		if ( ! empty( $params ) ) {
@@ -244,8 +424,8 @@ class Consent_Guard_Database {
 			$total = (int) $wpdb->get_var( $count_sql );
 		}
 
-		$query_sql     = "SELECT * FROM {$table} WHERE {$where_sql} ORDER BY id DESC LIMIT %d OFFSET %d";
-		$query_params  = array_merge( $params, array( $per_page, $offset ) );
+		$query_sql    = "SELECT * FROM {$table} WHERE {$where_sql} ORDER BY id DESC LIMIT %d OFFSET %d";
+		$query_params = array_merge( $params, array( $per_page, $offset ) );
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 		$items = $wpdb->get_results( $wpdb->prepare( $query_sql, $query_params ), ARRAY_A );
 
@@ -253,6 +433,38 @@ class Consent_Guard_Database {
 			'items' => is_array( $items ) ? $items : array(),
 			'total' => $total,
 		);
+	}
+
+	/**
+	 * Fetch a batch of consent logs using keyset pagination (`id < $last_id`).
+	 *
+	 * Avoids `OFFSET` scans and repeated `COUNT(*)` queries during large CSV exports.
+	 *
+	 * @param array    $args    Filter arguments (`search`, `action`).
+	 * @param int|null $last_id Last seen row ID (null for first batch).
+	 * @param int      $limit   Batch size.
+	 * @return array
+	 */
+	public static function get_logs_batch_before_id( array $args = array(), $last_id = null, $limit = 500 ) {
+		global $wpdb;
+
+		$table     = self::get_table_name();
+		$built     = self::build_log_where( $args );
+		$where_sql = $built['where_sql'];
+		$params    = $built['params'];
+		$limit     = max( 1, min( 1000, absint( $limit ) ) );
+
+		if ( null !== $last_id && (int) $last_id > 0 ) {
+			$where_sql .= ' AND id < %d';
+			$params[]   = (int) $last_id;
+		}
+
+		$query_sql    = "SELECT * FROM {$table} WHERE {$where_sql} ORDER BY id DESC LIMIT %d";
+		$query_params = array_merge( $params, array( $limit ) );
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+		$items = $wpdb->get_results( $wpdb->prepare( $query_sql, $query_params ), ARRAY_A );
+
+		return is_array( $items ) ? $items : array();
 	}
 
 	/**
@@ -295,7 +507,7 @@ class Consent_Guard_Database {
 	 * Delete audit records older than the configured retention period.
 	 *
 	 * @param int|null $retention_days Override retention days.
-	 * @return int Number of rows deleted.
+	 * @return int|false Number of rows deleted, or false on database error.
 	 */
 	public static function purge_old_logs( $retention_days = null ) {
 		global $wpdb;
@@ -310,24 +522,29 @@ class Consent_Guard_Database {
 
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE created_at < %s", $cutoff ) );
-		return is_numeric( $deleted ) ? (int) $deleted : 0;
+		if ( false === $deleted ) {
+			return false;
+		}
+		return (int) $deleted;
 	}
 
 	/**
-	 * Truncate all consent logs (manual admin action).
+	 * Delete all consent logs (manual admin action).
 	 *
-	 * @return void
+	 * @return bool True on confirmed success, false on database error.
 	 */
 	public static function delete_all_logs() {
 		global $wpdb;
 		$table = self::get_table_name();
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		$result = $wpdb->query( "TRUNCATE TABLE {$table}" );
-		if ( false === $result ) {
-			// Fallback for MySQL accounts without DROP privilege required by TRUNCATE.
-			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-			$wpdb->query( "DELETE FROM {$table}" );
+		if ( false !== $result ) {
+			return true;
 		}
+		// Fallback for MySQL accounts without DROP privilege or SQLite without TRUNCATE.
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$fallback = $wpdb->query( "DELETE FROM {$table}" );
+		return false !== $fallback;
 	}
 
 	/**
@@ -345,7 +562,7 @@ class Consent_Guard_Database {
 	}
 
 	/**
-	 * Stream filtered logs as a downloadable CSV file.
+	 * Stream filtered logs as a downloadable CSV file using keyset pagination.
 	 *
 	 * @param array $args Filter arguments.
 	 * @return void
@@ -392,20 +609,17 @@ class Consent_Guard_Database {
 			'\\'
 		);
 
-		$page     = 1;
-		$per_page = 250;
+		$last_id    = null;
+		$batch_size = 500;
+		$filters    = array(
+			'search' => $args['search'] ?? '',
+			'action' => $args['action'] ?? '',
+		);
 
 		do {
-			$result = self::get_logs(
-				array(
-					'search'   => $args['search'] ?? '',
-					'action'   => $args['action'] ?? '',
-					'page'     => $page,
-					'per_page' => $per_page,
-				)
-			);
+			$rows = self::get_logs_batch_before_id( $filters, $last_id, $batch_size );
 
-			foreach ( $result['items'] as $row ) {
+			foreach ( $rows as $row ) {
 				$cats = json_decode( $row['categories'], true );
 				if ( ! is_array( $cats ) ) {
 					$cats = array();
@@ -431,10 +645,12 @@ class Consent_Guard_Database {
 					'"',
 					'\\'
 				);
+
+				$last_id = (int) $row['id'];
 			}
 
-			++$page;
-		} while ( ! empty( $result['items'] ) && count( $result['items'] ) === $per_page );
+			fflush( $output );
+		} while ( ! empty( $rows ) && count( $rows ) === $batch_size );
 
 		fclose( $output );
 		exit;

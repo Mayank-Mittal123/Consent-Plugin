@@ -70,11 +70,20 @@ class Consent_Guard_Frontend {
 			true
 		);
 
+		$cookie_path = wp_parse_url( home_url( '/' ), PHP_URL_PATH );
+		if ( ! is_string( $cookie_path ) || '' === $cookie_path ) {
+			$cookie_path = '/';
+		}
+		if ( '/' !== $cookie_path[0] ) {
+			$cookie_path = '/' . $cookie_path;
+		}
+
 		wp_localize_script(
 			'consent-guard-frontend',
 			'consentGuardConfig',
 			array(
 				'cookieName'         => Consent_Guard_Settings::sanitize_cookie_name( $settings['cookie_name'] ),
+				'cookiePath'         => $cookie_path,
 				'cookieExpiryDays'   => absint( $settings['cookie_expiry_days'] ),
 				'consentVersion'     => (string) $settings['consent_version'],
 				'complianceMode'     => (string) $settings['compliance_mode'],
@@ -104,6 +113,7 @@ class Consent_Guard_Frontend {
 					'blockedNotice'      => __( 'This embedded content is blocked until you accept %s cookies.', 'consent-guard' ),
 					'enableCategoryBtn'  => __( 'Accept %s Cookies & Load Content', 'consent-guard' ),
 					'doNotSellConfirmed' => __( 'Your opt-out preference ("Do Not Sell or Share") has been saved.', 'consent-guard' ),
+					'gpcEnforcedNotice'  => __( 'Global Privacy Control (GPC) is active in your browser; marketing cookies remain disabled.', 'consent-guard' ),
 				),
 			)
 		);

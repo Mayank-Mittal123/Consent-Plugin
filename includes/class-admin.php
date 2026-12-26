@@ -165,6 +165,20 @@ class Consent_Guard_Admin {
 
 		$deleted = Consent_Guard_Database::purge_old_logs();
 
+		if ( false === $deleted ) {
+			wp_safe_redirect(
+				add_query_arg(
+					array(
+						'page'      => self::PAGE_SLUG,
+						'tab'       => 'logs',
+						'cg_notice' => 'purge_failed',
+					),
+					admin_url( 'admin.php' )
+				)
+			);
+			exit;
+		}
+
 		wp_safe_redirect(
 			add_query_arg(
 				array(
@@ -193,14 +207,14 @@ class Consent_Guard_Admin {
 		}
 		check_admin_referer( 'consent_guard_clear_logs' );
 
-		Consent_Guard_Database::delete_all_logs();
+		$cleared = Consent_Guard_Database::delete_all_logs();
 
 		wp_safe_redirect(
 			add_query_arg(
 				array(
 					'page'      => self::PAGE_SLUG,
 					'tab'       => 'logs',
-					'cg_notice' => 'cleared',
+					'cg_notice' => $cleared ? 'cleared' : 'clear_failed',
 				),
 				admin_url( 'admin.php' )
 			)
@@ -223,7 +237,6 @@ class Consent_Guard_Admin {
 		check_admin_referer( 'consent_guard_reset_rules' );
 
 		$settings                 = Consent_Guard_Settings::get_all();
-		$settings['_active_tab']  = 'scripts';
 		$settings['script_rules'] = Consent_Guard_Settings::get_default_script_rules();
 		update_option( Consent_Guard_Settings::OPTION_NAME, $settings );
 
@@ -348,8 +361,12 @@ class Consent_Guard_Admin {
 				'<div class="notice notice-success is-dismissible"><p>%s</p></div>',
 				esc_html( sprintf( __( 'Expired consent logs purged (%d records removed).', 'consent-guard' ), $deleted ) )
 			);
+		} elseif ( 'purge_failed' === $notice ) {
+			echo '<div class="notice notice-error is-dismissible"><p>' . esc_html__( 'Failed to purge expired consent logs due to a database error. Check database permissions and error logs.', 'consent-guard' ) . '</p></div>';
 		} elseif ( 'cleared' === $notice ) {
 			echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__( 'All consent audit logs have been cleared.', 'consent-guard' ) . '</p></div>';
+		} elseif ( 'clear_failed' === $notice ) {
+			echo '<div class="notice notice-error is-dismissible"><p>' . esc_html__( 'Failed to clear consent audit logs due to a database error. Check database permissions and error logs.', 'consent-guard' ) . '</p></div>';
 		} elseif ( 'rules_reset' === $notice ) {
 			echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__( 'Default script blocking rules have been restored.', 'consent-guard' ) . '</p></div>';
 		}

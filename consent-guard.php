@@ -1,12 +1,13 @@
 <?php
 /**
  * Plugin Name:       ConsentGuard — GDPR & CCPA Cookie Consent
- * Plugin URI:        https://example.com/consent-guard
+ * Plugin URI:        https://github.com/Mayank-Mittal123/Consent-Plugin
  * Description:       Full GDPR & CCPA cookie consent management with granular categories, prior script blocking, Google Consent Mode v2, WP Consent API compatibility, and an anonymized consent audit log.
- * Version:           1.0.6
+ * Version:           1.0.7
  * Requires at least: 6.0
  * Requires PHP:      7.4
- * Author:            ConsentGuard
+ * Author:            Mayank Mittal
+ * Author URI:        https://github.com/Mayank-Mittal123
  * License:           GPL-2.0-or-later
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain:       consent-guard
@@ -19,12 +20,12 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'CONSENT_GUARD_VERSION', '1.0.6' );
+define( 'CONSENT_GUARD_VERSION', '1.0.7' );
 define( 'CONSENT_GUARD_FILE', __FILE__ );
 define( 'CONSENT_GUARD_PATH', plugin_dir_path( __FILE__ ) );
 define( 'CONSENT_GUARD_URL', plugin_dir_url( __FILE__ ) );
 define( 'CONSENT_GUARD_BASENAME', plugin_basename( __FILE__ ) );
-define( 'CONSENT_GUARD_DB_VERSION', '1.0.0' );
+define( 'CONSENT_GUARD_DB_VERSION', '1.0.7' );
 
 require_once CONSENT_GUARD_PATH . 'includes/class-settings.php';
 require_once CONSENT_GUARD_PATH . 'includes/class-database.php';
@@ -74,6 +75,28 @@ function consent_guard_activate( $network_wide = false ) {
 	consent_guard_activate_single_site();
 }
 register_activation_hook( __FILE__, 'consent_guard_activate' );
+
+/**
+ * Provision ConsentGuard defaults and database table for newly created Multisite sites
+ * when the plugin is network-activated.
+ *
+ * @param WP_Site $new_site Newly initialized site object.
+ * @return void
+ */
+function consent_guard_on_initialize_site( $new_site ) {
+	if ( ! is_object( $new_site ) || empty( $new_site->blog_id ) ) {
+		return;
+	}
+	if ( ! function_exists( 'is_plugin_active_for_network' ) ) {
+		require_once ABSPATH . 'wp-admin/includes/plugin.php';
+	}
+	if ( function_exists( 'is_plugin_active_for_network' ) && is_plugin_active_for_network( CONSENT_GUARD_BASENAME ) ) {
+		switch_to_blog( (int) $new_site->blog_id );
+		consent_guard_activate_single_site();
+		restore_current_blog();
+	}
+}
+add_action( 'wp_initialize_site', 'consent_guard_on_initialize_site', 20 );
 
 /**
  * Run single-site deactivation routine.
