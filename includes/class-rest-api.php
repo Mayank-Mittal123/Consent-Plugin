@@ -24,7 +24,7 @@ class Consent_Guard_REST_API {
 	/**
 	 * Per-IP-hash rate limit per minute.
 	 */
-	const RATE_LIMIT_IP_PER_MINUTE = 30;
+	const RATE_LIMIT_IP_PER_MINUTE = 120;
 
 	/**
 	 * Per-consent-ID rate limit per minute.
@@ -428,7 +428,13 @@ class Consent_Guard_REST_API {
 		// Per-IP-hash atomic rate limit.
 		$ip_hash = Consent_Guard_Database::anonymize_hash( Consent_Guard_Database::get_client_ip() );
 		$ip_key  = 'ip_' . substr( $ip_hash, 0, 20 );
-		if ( ! $this->check_rate_limit( $ip_key, self::RATE_LIMIT_IP_PER_MINUTE, MINUTE_IN_SECONDS ) ) {
+		/**
+		 * Filter the per-IP audit log requests allowed per minute.
+		 *
+		 * @param int $limit Requests per minute.
+		 */
+		$ip_limit = max( 1, (int) apply_filters( 'consent_guard_ip_rate_limit', self::RATE_LIMIT_IP_PER_MINUTE ) );
+		if ( ! $this->check_rate_limit( $ip_key, $ip_limit, MINUTE_IN_SECONDS ) ) {
 			do_action( 'consent_guard_rate_limit_exceeded', 'ip', $ip_hash, $request );
 			return new WP_Error( 'consent_guard_rate_limited', __( 'Too many consent updates. Please try again shortly.', 'consent-guard' ), array( 'status' => 429 ) );
 		}
@@ -494,11 +500,12 @@ class Consent_Guard_REST_API {
 			$now         = time();
 			$expiry_days = max( 1, absint( Consent_Guard_Settings::get( 'cookie_expiry_days', 180 ) ) );
 			$max_age     = $expiry_days * DAY_IN_SECONDS;
-			if ( $payload['occurred_at'] > ( $now + 300 ) || ( $now - $payload['occurred_at'] ) > $max_age ) {
-				return new WP_Error( 'consent_guard_invalid_occurred_at', __( 'The occurred_at timestamp is outside the permitted window.', 'consent-guard' ), array( 'status' => 400 ) );
+			// A wrong device clock must not lose the audit record: outside the
+			// permitted window, keep the server time and treat it as not supplied.
+			if ( $payload['occurred_at'] <= ( $now + 300 ) && ( $now - $payload['occurred_at'] ) <= $max_age ) {
+				$occurred_at          = $payload['occurred_at'];
+				$occurred_at_supplied = true;
 			}
-			$occurred_at          = $payload['occurred_at'];
-			$occurred_at_supplied = true;
 		}
 
 		// Validate action.
@@ -613,7 +620,7 @@ class Consent_Guard_REST_API {
 			$deduplicated ? 200 : 201
 		);
 		if ( method_exists( $response, 'header' ) ) {
-			$response->header( 'X-ConsentGuard-API-Version', defined( 'CONSENT_GUARD_VERSION' ) ? CONSENT_GUARD_VERSION : '1.1.5' );
+			$response->header( 'X-ConsentGuard-API-Version', defined( 'CONSENT_GUARD_VERSION' ) ? CONSENT_GUARD_VERSION : '1.1.6' );
 		}
 
 		return $response;

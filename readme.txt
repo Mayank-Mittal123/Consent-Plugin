@@ -4,7 +4,7 @@ Tags: gdpr, ccpa, cookie consent, google consent mode, wp consent api, privacy
 Requires at least: 6.0
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.1.5
+Stable tag: 1.1.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -28,7 +28,7 @@ Source & Issue Tracker: https://github.com/Mayank-Mittal123/Consent-Plugin
 
 == Installation ==
 
-1. Upload `consent-guard-v1.1.5.zip` (which extracts into the stable `consent-guard/` plugin directory) via **Plugins > Add New > Upload Plugin** in your WordPress admin dashboard, or extract the `consent-guard` folder into `/wp-content/plugins/`.
+1. Upload `consent-guard-v1.1.6.zip` (which extracts into the stable `consent-guard/` plugin directory) via **Plugins > Add New > Upload Plugin** in your WordPress admin dashboard, or extract the `consent-guard` folder into `/wp-content/plugins/`.
 2. Activate **ConsentGuard** through the **Plugins** menu.
 3. Navigate to **ConsentGuard** in the WordPress admin sidebar to customize your banner, script blocking rules, and integrations.
 
@@ -58,6 +58,12 @@ ConsentGuard's prior blocker gates WordPress-enqueued scripts, server-rendered `
 No. Before saving any record to the consent audit log, ConsentGuard computes a salted SHA-256 pseudonymized hash of the visitor IP and User-Agent and strips query strings, fragments, and credentials from recorded page URLs so raw IPs and URL tokens are never retained.
 
 == Changelog ==
+
+= 1.1.6 =
+* Added default rules for the Bing UET, Pinterest, Snapchat, X and Reddit tags (merged into existing installs), plus Vimeo and Google Maps embeds (new installs, or after resetting rules).
+* Audit log entries from devices with a wrong clock are now recorded with server time instead of rejected.
+* Raised the per-IP audit rate limit to 120 per minute and added the `consent_guard_ip_rate_limit` filter.
+* Behavior change: with no Trusted Proxy IPs listed, proxy headers are honored only from private or reserved addresses. Sites behind Cloudflare or another public proxy must list its IP ranges.
 
 = 1.1.5 =
 * Pixel `srcset` & `<picture><source>` blocking: extended `Consent_Guard_Script_Blocker` to normalize and block `srcset`, `data-srcset`, `data-lazy-srcset`, and `data-litespeed-srcset` on both `<img>` and `<picture><source>` elements matching pixel rules, and restored `srcset` on consent in `frontend.js`.

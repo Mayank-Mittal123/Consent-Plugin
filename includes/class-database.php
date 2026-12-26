@@ -232,7 +232,7 @@ class Consent_Guard_Database {
 			}
 			if ( $upgraded && '' !== $installed ) {
 				// Non-destructively merge newly added default rules once without overwriting custom rules.
-				Consent_Guard_Settings::merge_missing_default_rules( array( 'gtm', 'gtm-noscript', 'tracking-pixels' ) );
+				Consent_Guard_Settings::merge_missing_default_rules( array( 'gtm', 'gtm-noscript', 'tracking-pixels', 'bing-uet', 'pinterest-tag', 'snap-pixel', 'x-pixel', 'reddit-pixel' ) );
 
 				// Best-effort cache invalidation so cached legacy frontend assets refresh cleanly after upgrade.
 				if ( function_exists( 'rocket_clean_domain' ) ) {
@@ -438,8 +438,8 @@ class Consent_Guard_Database {
 		$trusted_cidrs = apply_filters( 'consent_guard_trusted_proxy_ips', $trusted_cidrs );
 		$trusted_cidrs = is_array( $trusted_cidrs ) ? array_values( array_filter( array_map( 'trim', $trusted_cidrs ) ) ) : array();
 
-		// If explicit trusted proxy CIDRs are configured, ignore proxy headers unless REMOTE_ADDR is a trusted proxy.
-		$can_trust_headers = empty( $trusted_cidrs ) || ( '' !== $remote_addr && self::is_trusted_proxy_ip( $remote_addr, $trusted_cidrs ) );
+		// Honor proxy headers only from a listed proxy or, with no list, from a private/reserved REMOTE_ADDR.
+		$can_trust_headers = '' !== $remote_addr && self::is_trusted_proxy_ip( $remote_addr, $trusted_cidrs );
 
 		if ( $can_trust_headers ) {
 			foreach ( $proxy_headers as $header ) {

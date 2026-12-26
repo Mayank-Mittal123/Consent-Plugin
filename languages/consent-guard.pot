@@ -2,7 +2,7 @@
 # This file is distributed under the GPL-2.0-or-later.
 msgid ""
 msgstr ""
-"Project-Id-Version: ConsentGuard 1.1.5\n"
+"Project-Id-Version: ConsentGuard 1.1.6\n"
 "Report-Msgid-Bugs-To: https://github.com/Mayank-Mittal123/Consent-Plugin/issues\n"
 "POT-Creation-Date: 2026-12-26 10:53+0000\n"
 "MIME-Version: 1.0\n"
@@ -221,7 +221,7 @@ msgid "Reload on consent withdrawal is currently disabled. Enabling it ensures a
 msgstr ""
 
 #: includes/class-admin.php:648
-msgid "A CDN or reverse-proxy header (CF-Connecting-IP / X-Forwarded-For) was detected, but Trusted Proxy / CDN IP Header is set to Direct Connection (REMOTE_ADDR). Configure your proxy header (and Trusted Proxy IPs/CIDRs when behind multiple proxies) in Integrations & Audit so visitors do not share the 30/min audit rate limit."
+msgid "A CDN or reverse-proxy header (CF-Connecting-IP / X-Forwarded-For) was detected, but Trusted Proxy / CDN IP Header is set to Direct Connection (REMOTE_ADDR). Configure your proxy header (and Trusted Proxy IPs/CIDRs when behind multiple proxies) in Integrations & Audit so visitors do not share the per-IP audit rate limit."
 msgstr ""
 
 #: includes/class-admin.php:658
@@ -665,7 +665,7 @@ msgid "Trusted Proxy IPs / CIDRs"
 msgstr ""
 
 #: includes/class-admin.php:1218
-msgid "Optional comma-separated proxy IPs or CIDR ranges. When set, proxy headers are only honored when REMOTE_ADDR belongs to this list, and matching proxy hops are skipped from right to left in X-Forwarded-For."
+msgid "Comma-separated proxy IPs or CIDR ranges. Required for public proxies such as Cloudflare. When set, proxy headers are only honored when REMOTE_ADDR belongs to this list, and matching proxy hops are skipped from right to left in X-Forwarded-For."
 msgstr ""
 
 #: includes/class-admin.php:1267
@@ -962,4 +962,8 @@ msgstr ""
 
 #: includes/class-settings.php:285
 msgid "Used to deliver relevant advertising, measure campaign performance, and limit how often you see an ad."
+msgstr ""
+
+#: includes/class-admin.php
+msgid "Trusted Proxy IPs / CIDRs is empty, so the proxy header is only used when the proxy connects from a private address. For Cloudflare or another public proxy, add its IP ranges in Integrations & Audit."
 msgstr ""

@@ -643,9 +643,13 @@ class Consent_Guard_Admin {
 			$checklist_items[] = __( 'Reload on consent withdrawal is currently disabled. Enabling it ensures already-loaded third-party tracking runtimes stop completely when consent is revoked.', 'consent-guard' );
 		}
 
+		if ( ! empty( $settings['trusted_proxy_header'] ) && empty( $settings['trusted_proxy_ips'] ) && ! has_filter( 'consent_guard_trusted_proxy_ips' ) ) {
+			$checklist_items[] = __( 'Trusted Proxy IPs / CIDRs is empty, so the proxy header is only used when the proxy connects from a private address. For Cloudflare or another public proxy, add its IP ranges in Integrations & Audit.', 'consent-guard' );
+		}
+
 		$has_proxy_signal = ! empty( $_SERVER['HTTP_CF_CONNECTING_IP'] ) || ! empty( $_SERVER['HTTP_X_FORWARDED_FOR'] );
 		if ( $has_proxy_signal && empty( $settings['trusted_proxy_header'] ) && ! has_filter( 'consent_guard_trusted_proxy_headers' ) ) {
-			$checklist_items[] = __( 'A CDN or reverse-proxy header (CF-Connecting-IP / X-Forwarded-For) was detected, but Trusted Proxy / CDN IP Header is set to Direct Connection (REMOTE_ADDR). Configure your proxy header (and Trusted Proxy IPs/CIDRs when behind multiple proxies) in Integrations & Audit so visitors do not share the 30/min audit rate limit.', 'consent-guard' );
+			$checklist_items[] = __( 'A CDN or reverse-proxy header (CF-Connecting-IP / X-Forwarded-For) was detected, but Trusted Proxy / CDN IP Header is set to Direct Connection (REMOTE_ADDR). Configure your proxy header (and Trusted Proxy IPs/CIDRs when behind multiple proxies) in Integrations & Audit so visitors do not share the per-IP audit rate limit.', 'consent-guard' );
 		}
 
 		if ( ! empty( $settings['script_rules'] ) && is_array( $settings['script_rules'] ) ) {
@@ -1215,7 +1219,7 @@ class Consent_Guard_Admin {
 					<th scope="row"><label for="cg-trusted-proxy-ips"><?php esc_html_e( 'Trusted Proxy IPs / CIDRs', 'consent-guard' ); ?></label></th>
 					<td>
 						<input type="text" id="cg-trusted-proxy-ips" class="large-text code" placeholder="10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.1" name="<?php echo esc_attr( $opt_name ); ?>[trusted_proxy_ips]" value="<?php echo esc_attr( $s['trusted_proxy_ips'] ?? '' ); ?>" />
-						<p class="description"><?php esc_html_e( 'Optional comma-separated proxy IPs or CIDR ranges. When set, proxy headers are only honored when REMOTE_ADDR belongs to this list, and matching proxy hops are skipped from right to left in X-Forwarded-For.', 'consent-guard' ); ?></p>
+						<p class="description"><?php esc_html_e( 'Comma-separated proxy IPs or CIDR ranges. Required for public proxies such as Cloudflare. When set, proxy headers are only honored when REMOTE_ADDR belongs to this list, and matching proxy hops are skipped from right to left in X-Forwarded-For.', 'consent-guard' ); ?></p>
 					</td>
 				</tr>
 			</table>
