@@ -574,8 +574,28 @@ class Consent_Guard_Script_Blocker {
 	}
 
 	/**
+	 * Convert a Unicode code point into its UTF-8 string representation.
+	 *
+	 * @param int $code Unicode scalar value.
+	 * @return string|null
+	 */
+	private function codepoint_to_utf8( $code ) {
+		if ( $code <= 0 || $code > 0x10FFFF || ( $code >= 0xD800 && $code <= 0xDFFF ) ) {
+			return null;
+		}
+		if ( $code < 0x80 ) {
+			return chr( $code );
+		}
+		if ( function_exists( 'mb_chr' ) ) {
+			$ch = mb_chr( $code, 'UTF-8' );
+			return is_string( $ch ) ? $ch : null;
+		}
+		return html_entity_decode( '&#' . $code . ';', ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+	}
+
+	/**
 	 * Decode HTML character references in an attribute value, including HTML5
-	 * semicolon-less numeric character references (`&#98` / `&#x62`).
+	 * semicolon-less numeric character references (`&#98`, `&#13`, `&#x62`).
 	 *
 	 * @param string $value Raw HTML attribute value.
 	 * @return string Decoded value.
@@ -588,15 +608,13 @@ class Consent_Guard_Script_Blocker {
 			return $value;
 		}
 
-		// Decode numeric character references even when trailing semicolon is omitted (HTML5 spec).
+		// Decode numeric character references (decimal and hex, with or without trailing semicolon).
 		$decoded = preg_replace_callback(
 			'/&#(?:x([0-9a-fA-F]{1,6})|([0-9]{1,7}));?/i',
 			function ( $m ) {
 				$code = '' !== $m[1] ? hexdec( $m[1] ) : (int) $m[2];
-				if ( $code <= 0 || $code > 0x10FFFF || ( $code >= 0xD800 && $code <= 0xDFFF ) ) {
-					return $m[0];
-				}
-				return html_entity_decode( '&#' . $code . ';', ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+				$utf8 = $this->codepoint_to_utf8( $code );
+				return null !== $utf8 ? $utf8 : $m[0];
 			},
 			$value
 		);
@@ -608,17 +626,64 @@ class Consent_Guard_Script_Blocker {
 	}
 
 	/**
-	 * Normalize a URL attribute value to match browser WHATWG URL parsing:
-	 * decode HTML character references, strip ASCII tab/CR/LF (`\t`, `\r`, `\n`),
-	 * and trim leading/trailing C0 control and space characters.
+	 * Normalize a URL attribute value to browser-equivalent WHATWG/UTS#46 form for
+	 * rule matching: decode HTML character references (including &#13;/&#9;/&#10;),
+	 * strip ASCII tab/CR/LF, normalize authority backslashes, percent-decode host
+	 * characters, normalize Unicode dot separators (U+3002, U+FF0E, U+FF61) to `.`,
+	 * and lowercase the host.
 	 *
 	 * @param string $value Raw URL attribute value.
-	 * @return string Browser-equivalent normalized URL.
+	 * @return string Browser-equivalent normalized URL for matching.
 	 */
 	private function normalize_url_for_matching( $value ) {
 		$decoded = $this->decode_attribute_value( $value );
 		$no_tabs = str_replace( array( "\t", "\r", "\n" ), '', $decoded );
-		return trim( $no_tabs, " \t\n\r\0\x0B" );
+		$trimmed = trim( $no_tabs, " \t\n\r\0\x0B" );
+
+		if ( '' === $trimmed ) {
+			return '';
+		}
+
+		// Normalize special-scheme authority (http:, https:, or scheme-relative //) host component.
+		if ( preg_match( '/^((?:https?:)?)[\/\\\\]{2}([^\/\\\\?#]+)(.*)$/i', $trimmed, $m ) ) {
+			$scheme_prefix = strtolower( $m[1] );
+			$authority     = $m[2];
+			$rest          = $m[3];
+
+			$userinfo = '';
+			$hostport = $authority;
+			$at_pos   = strrpos( $authority, '@' );
+			if ( false !== $at_pos ) {
+				$userinfo = substr( $authority, 0, $at_pos + 1 );
+				$hostport = substr( $authority, $at_pos + 1 );
+			}
+
+			$host = $hostport;
+			$port = '';
+			if ( '' !== $hostport && '[' !== $hostport[0] && false !== strpos( $hostport, ':' ) ) {
+				$colon_pos = strrpos( $hostport, ':' );
+				$host      = substr( $hostport, 0, $colon_pos );
+				$port      = substr( $hostport, $colon_pos );
+			}
+
+			// Percent-decode host characters and normalize UTS#46 Unicode dot separators to ASCII '.'.
+			$norm_host = rawurldecode( $host );
+			$norm_host = str_replace( array( "\xE3\x80\x82", "\xEF\xBC\x8E", "\xEF\xBD\xA1" ), '.', $norm_host );
+			$norm_host = strtolower( $norm_host );
+
+			if ( function_exists( 'idn_to_ascii' ) && preg_match( '/[^\x20-\x7E]/', $norm_host ) ) {
+				$ascii = defined( 'INTL_IDNA_VARIANT_UTS46' )
+					? @idn_to_ascii( $norm_host, 0, INTL_IDNA_VARIANT_UTS46 )
+					: @idn_to_ascii( $norm_host );
+				if ( is_string( $ascii ) && '' !== $ascii ) {
+					$norm_host = strtolower( $ascii );
+				}
+			}
+
+			return $scheme_prefix . '//' . $userinfo . $norm_host . $port . $rest;
+		}
+
+		return $trimmed;
 	}
 
 	/**

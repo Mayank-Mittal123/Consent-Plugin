@@ -40,6 +40,7 @@ class Consent_Guard_Database {
 		'uniq_event_id',
 		'idx_consent_id',
 		'idx_consent_occurred',
+		'idx_occurred_created_id',
 		'idx_created_at',
 		'idx_action',
 	);
@@ -164,12 +165,13 @@ class Consent_Guard_Database {
 			action varchar(32) NOT NULL,
 			categories text NOT NULL,
 			page_url varchar(500) NOT NULL DEFAULT '',
-			occurred_at datetime DEFAULT NULL,
+			occurred_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			created_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			PRIMARY KEY  (id),
 			UNIQUE KEY uniq_event_id (event_id),
 			KEY idx_consent_id (consent_id),
 			KEY idx_consent_occurred (consent_id, occurred_at),
+			KEY idx_occurred_created_id (occurred_at, created_at, id),
 			KEY idx_created_at (created_at),
 			KEY idx_action (action)
 		) {$charset_collate};";
@@ -196,6 +198,13 @@ class Consent_Guard_Database {
 			// Preserve pre-upgrade consent_version in the historical policy registry before any changes.
 			Consent_Guard_Settings::record_known_consent_version( (string) Consent_Guard_Settings::get( 'consent_version', '1.0' ) );
 			$upgraded = self::create_table();
+			if ( $upgraded ) {
+				global $wpdb;
+				$table = self::get_table_name();
+				// Backfill any legacy rows where occurred_at was NULL so chronological index sorting is consistent.
+				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				$wpdb->query( "UPDATE {$table} SET occurred_at = created_at WHERE occurred_at IS NULL OR occurred_at = '0000-00-00 00:00:00'" );
+			}
 			if ( $upgraded && '' !== $installed ) {
 				// Best-effort cache invalidation so cached legacy frontend assets refresh cleanly after upgrade.
 				if ( function_exists( 'rocket_clean_domain' ) ) {
@@ -788,7 +797,7 @@ class Consent_Guard_Database {
 			$total = (int) $wpdb->get_var( $count_sql );
 		}
 
-		$query_sql    = "SELECT * FROM {$table} WHERE {$where_sql} ORDER BY COALESCE(occurred_at, created_at) DESC, created_at DESC, id DESC LIMIT %d OFFSET %d";
+		$query_sql    = "SELECT * FROM {$table} WHERE {$where_sql} ORDER BY occurred_at DESC, created_at DESC, id DESC LIMIT %d OFFSET %d";
 		$query_params = array_merge( $params, array( $per_page, $offset ) );
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 		$items = $wpdb->get_results( $wpdb->prepare( $query_sql, $query_params ), ARRAY_A );
@@ -797,6 +806,42 @@ class Consent_Guard_Database {
 			'items' => is_array( $items ) ? $items : array(),
 			'total' => $total,
 		);
+	}
+
+	/**
+	 * Fetch a batch of consent logs using composite chronological keyset pagination
+	 * `(occurred_at, created_at, id)` matching the admin table's occurrence order.
+	 *
+	 * @param array      $args   Filter arguments (`search`, `action`).
+	 * @param array|null $cursor Last seen cursor `{ occurred_at, created_at, id }`, or null for first batch.
+	 * @param int        $limit  Batch size.
+	 * @return array
+	 */
+	public static function get_logs_batch_before_cursor( array $args = array(), $cursor = null, $limit = 500 ) {
+		global $wpdb;
+
+		$table     = self::get_table_name();
+		$built     = self::build_log_where( $args );
+		$where_sql = $built['where_sql'];
+		$params    = $built['params'];
+		$limit     = max( 1, min( 1000, absint( $limit ) ) );
+
+		if ( is_array( $cursor ) && isset( $cursor['occurred_at'], $cursor['created_at'], $cursor['id'] ) ) {
+			$where_sql .= ' AND (occurred_at < %s OR (occurred_at = %s AND created_at < %s) OR (occurred_at = %s AND created_at = %s AND id < %d))';
+			$params[]   = (string) $cursor['occurred_at'];
+			$params[]   = (string) $cursor['occurred_at'];
+			$params[]   = (string) $cursor['created_at'];
+			$params[]   = (string) $cursor['occurred_at'];
+			$params[]   = (string) $cursor['created_at'];
+			$params[]   = (int) $cursor['id'];
+		}
+
+		$query_sql    = "SELECT * FROM {$table} WHERE {$where_sql} ORDER BY occurred_at DESC, created_at DESC, id DESC LIMIT %d";
+		$query_params = array_merge( $params, array( $limit ) );
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+		$items = $wpdb->get_results( $wpdb->prepare( $query_sql, $query_params ), ARRAY_A );
+
+		return is_array( $items ) ? $items : array();
 	}
 
 	/**
@@ -975,7 +1020,7 @@ class Consent_Guard_Database {
 			'\\'
 		);
 
-		$last_id    = null;
+		$cursor     = null;
 		$batch_size = 500;
 		$filters    = array(
 			'search' => $args['search'] ?? '',
@@ -983,13 +1028,15 @@ class Consent_Guard_Database {
 		);
 
 		do {
-			$rows = self::get_logs_batch_before_id( $filters, $last_id, $batch_size );
+			$rows = self::get_logs_batch_before_cursor( $filters, $cursor, $batch_size );
 
 			foreach ( $rows as $row ) {
 				$cats = json_decode( $row['categories'], true );
 				if ( ! is_array( $cats ) ) {
 					$cats = array();
 				}
+
+				$occurred_val = ! empty( $row['occurred_at'] ) ? (string) $row['occurred_at'] : (string) $row['created_at'];
 
 				fputcsv(
 					$output,
@@ -1006,7 +1053,7 @@ class Consent_Guard_Database {
 						! empty( $cats['marketing'] ) ? 'allow' : 'deny',
 						self::escape_csv_cell( $row['ip_hash'] ),
 						self::escape_csv_cell( $row['page_url'] ),
-						self::escape_csv_cell( ! empty( $row['occurred_at'] ) ? $row['occurred_at'] : $row['created_at'] ),
+						self::escape_csv_cell( $occurred_val ),
 						self::escape_csv_cell( $row['created_at'] ),
 					),
 					',',
@@ -1014,7 +1061,11 @@ class Consent_Guard_Database {
 					'\\'
 				);
 
-				$last_id = (int) $row['id'];
+				$cursor = array(
+					'occurred_at' => $occurred_val,
+					'created_at'  => (string) $row['created_at'],
+					'id'          => (int) $row['id'],
+				);
 			}
 
 			fflush( $output );

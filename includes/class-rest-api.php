@@ -258,10 +258,15 @@ class Consent_Guard_REST_API {
 				return true;
 			}
 			$count = wp_cache_incr( $key, 1, $group );
-			if ( false === $count ) {
-				return true;
+			if ( false !== $count ) {
+				return (int) $count <= $limit;
 			}
-			return (int) $count <= $limit;
+
+			// External object cache failed both add and incr: emit signal and obey unified fail policy or fall through to SQL.
+			do_action( 'consent_guard_rate_limit_cache_error', $key );
+			if ( apply_filters( 'consent_guard_rate_limit_fail_closed', false, $key ) ) {
+				return false;
+			}
 		}
 
 		global $wpdb;
@@ -311,8 +316,11 @@ class Consent_Guard_REST_API {
 	}
 
 	/**
-	 * Bounded transient/in-memory fallback rate limiter used when SQL counter updates
-	 * fail or `$wpdb->options` is unavailable.
+	 * Verified transient fallback rate limiter used when SQL counter updates fail
+	 * or `$wpdb->options` is unavailable.
+	 *
+	 * Never lets a stale transient read lower the in-process count, and fails closed
+	 * if `set_transient()` cannot durably persist the updated counter.
 	 *
 	 * @param string $key            Rate-limit bucket key.
 	 * @param int    $limit          Maximum allowed requests in window.
@@ -322,23 +330,33 @@ class Consent_Guard_REST_API {
 	private function check_bounded_fallback_rate_limit( $key, $limit, $window_seconds ) {
 		static $mem_buckets = array();
 
-		$now    = time();
-		$bucket = get_transient( 'cg_rlf_' . $key );
-		if ( ! is_array( $bucket ) || empty( $bucket['reset'] ) || (int) $bucket['reset'] <= $now ) {
-			$bucket = $mem_buckets[ $key ] ?? null;
-		}
-		if ( ! is_array( $bucket ) || empty( $bucket['reset'] ) || (int) $bucket['reset'] <= $now ) {
-			$bucket = array(
-				'count' => 0,
-				'reset' => $now + $window_seconds,
-			);
-		}
-		if ( (int) $bucket['count'] >= $limit ) {
+		$now        = time();
+		$t_bucket   = get_transient( 'cg_rlf_' . $key );
+		$m_bucket   = $mem_buckets[ $key ] ?? null;
+		$t_valid    = is_array( $t_bucket ) && ! empty( $t_bucket['reset'] ) && (int) $t_bucket['reset'] > $now;
+		$m_valid    = is_array( $m_bucket ) && ! empty( $m_bucket['reset'] ) && (int) $m_bucket['reset'] > $now;
+		$t_count    = $t_valid ? (int) ( $t_bucket['count'] ?? 0 ) : 0;
+		$m_count    = $m_valid ? (int) ( $m_bucket['count'] ?? 0 ) : 0;
+		$base_count = max( $t_count, $m_count );
+		$reset      = $m_valid ? (int) $m_bucket['reset'] : ( $t_valid ? (int) $t_bucket['reset'] : ( $now + $window_seconds ) );
+
+		if ( $base_count >= $limit ) {
 			return false;
 		}
-		$bucket['count']     = (int) $bucket['count'] + 1;
-		$mem_buckets[ $key ] = $bucket;
-		set_transient( 'cg_rlf_' . $key, $bucket, max( 1, (int) $bucket['reset'] - $now ) );
+
+		$next_bucket = array(
+			'count' => $base_count + 1,
+			'reset' => $reset,
+		);
+		$mem_buckets[ $key ] = $next_bucket;
+
+		$persisted = set_transient( 'cg_rlf_' . $key, $next_bucket, max( 1, $reset - $now ) );
+		if ( false === $persisted ) {
+			do_action( 'consent_guard_rate_limit_persistence_error', $key );
+			if ( ! apply_filters( 'consent_guard_rate_limit_allow_unverified_fallback', false, $key ) ) {
+				return false;
+			}
+		}
 
 		return true;
 	}
@@ -459,6 +477,7 @@ class Consent_Guard_REST_API {
 		$event_id = $payload['event_id'] ?? null;
 		if ( ! is_string( $event_id ) || ! preg_match( '/^[a-zA-Z0-9_-]{8,64}$/', $event_id ) ) {
 			if ( null === $event_id && apply_filters( 'consent_guard_allow_legacy_missing_event_id', false, $request ) ) {
+				do_action( 'consent_guard_legacy_missing_event_id_used', $request );
 				$event_id = '';
 			} else {
 				return new WP_Error( 'consent_guard_missing_event_id', __( 'A valid event_id parameter is required.', 'consent-guard' ), array( 'status' => 400 ) );
