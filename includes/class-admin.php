@@ -137,7 +137,7 @@ class Consent_Guard_Admin {
 	 */
 	public function handle_export_csv() {
 		if ( ! current_user_can( 'manage_options' ) ) {
-			wp_die( esc_html__( 'Unauthorized access.', 'consent-guard' ) );
+			wp_die( esc_html__( 'Unauthorized access.', 'consent-guard' ), '', array( 'response' => 403 ) );
 		}
 		check_admin_referer( 'consent_guard_export_csv' );
 
@@ -156,10 +156,10 @@ class Consent_Guard_Admin {
 	 */
 	public function handle_purge_logs() {
 		if ( ! current_user_can( 'manage_options' ) ) {
-			wp_die( esc_html__( 'Unauthorized access.', 'consent-guard' ), 403 );
+			wp_die( esc_html__( 'Unauthorized access.', 'consent-guard' ), '', array( 'response' => 403 ) );
 		}
 		if ( 'POST' !== strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? '' ) ) ) {
-			wp_die( esc_html__( 'Invalid request method.', 'consent-guard' ), 405 );
+			wp_die( esc_html__( 'Invalid request method.', 'consent-guard' ), '', array( 'response' => 405 ) );
 		}
 		check_admin_referer( 'consent_guard_purge_logs' );
 
@@ -186,10 +186,10 @@ class Consent_Guard_Admin {
 	 */
 	public function handle_clear_logs() {
 		if ( ! current_user_can( 'manage_options' ) ) {
-			wp_die( esc_html__( 'Unauthorized access.', 'consent-guard' ), 403 );
+			wp_die( esc_html__( 'Unauthorized access.', 'consent-guard' ), '', array( 'response' => 403 ) );
 		}
 		if ( 'POST' !== strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? '' ) ) ) {
-			wp_die( esc_html__( 'Invalid request method.', 'consent-guard' ), 405 );
+			wp_die( esc_html__( 'Invalid request method.', 'consent-guard' ), '', array( 'response' => 405 ) );
 		}
 		check_admin_referer( 'consent_guard_clear_logs' );
 
@@ -215,14 +215,15 @@ class Consent_Guard_Admin {
 	 */
 	public function handle_reset_rules() {
 		if ( ! current_user_can( 'manage_options' ) ) {
-			wp_die( esc_html__( 'Unauthorized access.', 'consent-guard' ), 403 );
+			wp_die( esc_html__( 'Unauthorized access.', 'consent-guard' ), '', array( 'response' => 403 ) );
 		}
 		if ( 'POST' !== strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? '' ) ) ) {
-			wp_die( esc_html__( 'Invalid request method.', 'consent-guard' ), 405 );
+			wp_die( esc_html__( 'Invalid request method.', 'consent-guard' ), '', array( 'response' => 405 ) );
 		}
 		check_admin_referer( 'consent_guard_reset_rules' );
 
 		$settings                 = Consent_Guard_Settings::get_all();
+		$settings['_active_tab']  = 'scripts';
 		$settings['script_rules'] = Consent_Guard_Settings::get_default_script_rules();
 		update_option( Consent_Guard_Settings::OPTION_NAME, $settings );
 

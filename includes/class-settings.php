@@ -39,6 +39,9 @@ class Consent_Guard_Settings {
 	 * @return string
 	 */
 	public static function sanitize_cookie_name( $cookie_name ) {
+		if ( ! is_scalar( $cookie_name ) ) {
+			return 'consent_guard_consent';
+		}
 		$cleaned = preg_replace( '/[^a-zA-Z0-9_-]/', '', (string) $cookie_name );
 		$cleaned = substr( (string) $cleaned, 0, 64 );
 		return '' !== $cleaned ? $cleaned : 'consent_guard_consent';
@@ -298,7 +301,7 @@ class Consent_Guard_Settings {
 	public static function get_visitor_consent_cookie() {
 		$cookie_name = self::sanitize_cookie_name( self::get( 'cookie_name', 'consent_guard_consent' ) );
 
-		if ( empty( $_COOKIE[ $cookie_name ] ) ) {
+		if ( empty( $_COOKIE[ $cookie_name ] ) || ! is_string( $_COOKIE[ $cookie_name ] ) ) {
 			return null;
 		}
 
@@ -364,36 +367,44 @@ class Consent_Guard_Settings {
 			return $current;
 		}
 
-		$tab = isset( $input['_active_tab'] ) ? sanitize_key( $input['_active_tab'] ) : 'general';
+		$defaults = self::get_defaults();
+		$tab      = isset( $input['_active_tab'] ) && is_scalar( $input['_active_tab'] ) ? sanitize_key( (string) $input['_active_tab'] ) : 'general';
 
 		if ( 'general' === $tab ) {
-			$compliance_mode                     = isset( $input['compliance_mode'] ) ? (string) $input['compliance_mode'] : 'both';
-			$reopen_position                     = isset( $input['reopen_button_position'] ) ? (string) $input['reopen_button_position'] : 'bottom-left';
+			$compliance_mode                     = isset( $input['compliance_mode'] ) && is_scalar( $input['compliance_mode'] ) ? (string) $input['compliance_mode'] : 'both';
+			$reopen_position                     = isset( $input['reopen_button_position'] ) && is_scalar( $input['reopen_button_position'] ) ? (string) $input['reopen_button_position'] : 'bottom-left';
 			$current['enabled']                  = ! empty( $input['enabled'] );
 			$current['compliance_mode']          = in_array( $compliance_mode, array( 'gdpr', 'ccpa', 'both' ), true ) ? $compliance_mode : 'both';
 			$current['respect_dnt_gpc']          = ! empty( $input['respect_dnt_gpc'] );
-			$version                             = ! empty( $input['consent_version'] ) ? substr( sanitize_text_field( $input['consent_version'] ), 0, 32 ) : '1.0';
+			$version                             = ! empty( $input['consent_version'] ) && is_scalar( $input['consent_version'] ) ? substr( sanitize_text_field( (string) $input['consent_version'] ), 0, 32 ) : '1.0';
 			$current['consent_version']          = '' !== $version ? $version : '1.0';
 			$current['cookie_name']              = self::sanitize_cookie_name( $input['cookie_name'] ?? 'consent_guard_consent' );
 			$current['cookie_expiry_days']       = max( 1, min( 730, absint( $input['cookie_expiry_days'] ?? 180 ) ) );
 			$current['reload_on_revoke']         = ! empty( $input['reload_on_revoke'] );
 			$current['show_reopen_button']       = ! empty( $input['show_reopen_button'] );
 			$current['reopen_button_position']   = in_array( $reopen_position, array( 'bottom-left', 'bottom-right' ), true ) ? $reopen_position : 'bottom-left';
-			$current['reopen_button_label']      = sanitize_text_field( $input['reopen_button_label'] ?? $current['reopen_button_label'] );
-			$current['privacy_policy_url']       = esc_url_raw( $input['privacy_policy_url'] ?? '' );
-			$current['privacy_policy_label']     = sanitize_text_field( $input['privacy_policy_label'] ?? $current['privacy_policy_label'] );
+			$reopen_label                        = isset( $input['reopen_button_label'] ) && is_scalar( $input['reopen_button_label'] ) ? sanitize_text_field( (string) $input['reopen_button_label'] ) : $current['reopen_button_label'];
+			$current['reopen_button_label']      = '' !== $reopen_label ? $reopen_label : $defaults['reopen_button_label'];
+			$current['privacy_policy_url']       = isset( $input['privacy_policy_url'] ) && is_string( $input['privacy_policy_url'] ) ? esc_url_raw( $input['privacy_policy_url'] ) : '';
+			$privacy_label                       = isset( $input['privacy_policy_label'] ) && is_scalar( $input['privacy_policy_label'] ) ? sanitize_text_field( (string) $input['privacy_policy_label'] ) : $current['privacy_policy_label'];
+			$current['privacy_policy_label']     = '' !== $privacy_label ? $privacy_label : $defaults['privacy_policy_label'];
 			$current['delete_data_on_uninstall'] = ! empty( $input['delete_data_on_uninstall'] );
 		} elseif ( 'appearance' === $tab ) {
 			$positions                           = array( 'bottom-bar', 'top-bar', 'bottom-left', 'bottom-right', 'center-modal' );
-			$banner_position                     = isset( $input['banner_position'] ) ? (string) $input['banner_position'] : 'bottom-bar';
+			$banner_position                     = isset( $input['banner_position'] ) && is_scalar( $input['banner_position'] ) ? (string) $input['banner_position'] : 'bottom-bar';
 			$current['banner_position']          = in_array( $banner_position, $positions, true ) ? $banner_position : 'bottom-bar';
-			$current['banner_title']             = sanitize_text_field( $input['banner_title'] ?? '' );
-			$current['banner_message']           = wp_kses_post( $input['banner_message'] ?? '' );
-			$current['accept_all_label']         = sanitize_text_field( $input['accept_all_label'] ?? $current['accept_all_label'] );
-			$current['reject_all_label']         = sanitize_text_field( $input['reject_all_label'] ?? $current['reject_all_label'] );
-			$current['customize_label']          = sanitize_text_field( $input['customize_label'] ?? $current['customize_label'] );
-			$current['save_preferences_label']   = sanitize_text_field( $input['save_preferences_label'] ?? $current['save_preferences_label'] );
-			$current['do_not_sell_label']        = sanitize_text_field( $input['do_not_sell_label'] ?? $current['do_not_sell_label'] );
+			$current['banner_title']             = isset( $input['banner_title'] ) && is_scalar( $input['banner_title'] ) ? sanitize_text_field( (string) $input['banner_title'] ) : '';
+			$current['banner_message']           = isset( $input['banner_message'] ) && is_string( $input['banner_message'] ) ? wp_kses_post( $input['banner_message'] ) : '';
+			$accept_label                        = isset( $input['accept_all_label'] ) && is_scalar( $input['accept_all_label'] ) ? sanitize_text_field( (string) $input['accept_all_label'] ) : $current['accept_all_label'];
+			$reject_label                        = isset( $input['reject_all_label'] ) && is_scalar( $input['reject_all_label'] ) ? sanitize_text_field( (string) $input['reject_all_label'] ) : $current['reject_all_label'];
+			$customize_label                     = isset( $input['customize_label'] ) && is_scalar( $input['customize_label'] ) ? sanitize_text_field( (string) $input['customize_label'] ) : $current['customize_label'];
+			$save_label                          = isset( $input['save_preferences_label'] ) && is_scalar( $input['save_preferences_label'] ) ? sanitize_text_field( (string) $input['save_preferences_label'] ) : $current['save_preferences_label'];
+			$dns_label                           = isset( $input['do_not_sell_label'] ) && is_scalar( $input['do_not_sell_label'] ) ? sanitize_text_field( (string) $input['do_not_sell_label'] ) : $current['do_not_sell_label'];
+			$current['accept_all_label']         = '' !== $accept_label ? $accept_label : $defaults['accept_all_label'];
+			$current['reject_all_label']         = '' !== $reject_label ? $reject_label : $defaults['reject_all_label'];
+			$current['customize_label']          = '' !== $customize_label ? $customize_label : $defaults['customize_label'];
+			$current['save_preferences_label']   = '' !== $save_label ? $save_label : $defaults['save_preferences_label'];
+			$current['do_not_sell_label']        = '' !== $dns_label ? $dns_label : $defaults['do_not_sell_label'];
 			$current['bg_color']                 = self::sanitize_hex( $input['bg_color'] ?? '', '#ffffff' );
 			$current['text_color']               = self::sanitize_hex( $input['text_color'] ?? '', '#1e293b' );
 			$current['accent_color']             = self::sanitize_hex( $input['accent_color'] ?? '', '#2563eb' );
@@ -404,8 +415,9 @@ class Consent_Guard_Settings {
 			$current['border_radius']            = max( 0, min( 32, absint( $input['border_radius'] ?? 12 ) ) );
 
 			foreach ( self::get_categories() as $cat ) {
-				$current[ "cat_{$cat}_title" ] = sanitize_text_field( $input[ "cat_{$cat}_title" ] ?? $current[ "cat_{$cat}_title" ] );
-				$current[ "cat_{$cat}_desc" ]  = sanitize_textarea_field( $input[ "cat_{$cat}_desc" ] ?? $current[ "cat_{$cat}_desc" ] );
+				$cat_title                     = isset( $input[ "cat_{$cat}_title" ] ) && is_scalar( $input[ "cat_{$cat}_title" ] ) ? sanitize_text_field( (string) $input[ "cat_{$cat}_title" ] ) : $current[ "cat_{$cat}_title" ];
+				$current[ "cat_{$cat}_title" ] = '' !== $cat_title ? $cat_title : $defaults[ "cat_{$cat}_title" ];
+				$current[ "cat_{$cat}_desc" ]  = isset( $input[ "cat_{$cat}_desc" ] ) && is_scalar( $input[ "cat_{$cat}_desc" ] ) ? sanitize_textarea_field( (string) $input[ "cat_{$cat}_desc" ] ) : $current[ "cat_{$cat}_desc" ];
 			}
 		} elseif ( 'scripts' === $tab ) {
 			$current['script_blocking_enabled'] = ! empty( $input['script_blocking_enabled'] );
@@ -420,14 +432,14 @@ class Consent_Guard_Settings {
 					if ( ! is_array( $rule ) ) {
 						continue;
 					}
-					$name    = sanitize_text_field( $rule['name'] ?? '' );
-					$pattern = sanitize_text_field( $rule['pattern'] ?? '' );
+					$name    = isset( $rule['name'] ) && is_scalar( $rule['name'] ) ? sanitize_text_field( (string) $rule['name'] ) : '';
+					$pattern = isset( $rule['pattern'] ) && is_scalar( $rule['pattern'] ) ? sanitize_text_field( (string) $rule['pattern'] ) : '';
 					if ( '' === $name && '' === $pattern ) {
 						continue;
 					}
-					$rule_id           = ! empty( $rule['id'] ) ? sanitize_key( $rule['id'] ) : 'rule-' . absint( $index ) . '-' . wp_rand( 100, 999 );
-					$raw_match_type    = isset( $rule['match_type'] ) ? (string) $rule['match_type'] : 'src_or_inline';
-					$raw_category      = isset( $rule['category'] ) ? (string) $rule['category'] : 'analytics';
+					$rule_id           = ! empty( $rule['id'] ) && is_scalar( $rule['id'] ) ? sanitize_key( (string) $rule['id'] ) : 'rule-' . absint( $index ) . '-' . wp_rand( 100, 999 );
+					$raw_match_type    = isset( $rule['match_type'] ) && is_scalar( $rule['match_type'] ) ? (string) $rule['match_type'] : 'src_or_inline';
+					$raw_category      = isset( $rule['category'] ) && is_scalar( $rule['category'] ) ? (string) $rule['category'] : 'analytics';
 					$match_type        = in_array( $raw_match_type, $allowed_types, true ) ? $raw_match_type : 'src_or_inline';
 					$category          = in_array( $raw_category, $allowed_categories, true ) ? $raw_category : 'analytics';
 					$sanitized_rules[] = array(
@@ -465,7 +477,10 @@ class Consent_Guard_Settings {
 	 * @param string $fallback Default hex color.
 	 * @return string
 	 */
-	private static function sanitize_hex( $color, $fallback ) {
+	public static function sanitize_hex( $color, $fallback ) {
+		if ( ! is_string( $color ) ) {
+			return $fallback;
+		}
 		$sanitized = sanitize_hex_color( $color );
 		return $sanitized ? $sanitized : $fallback;
 	}

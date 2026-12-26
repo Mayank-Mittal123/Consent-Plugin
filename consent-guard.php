@@ -3,7 +3,7 @@
  * Plugin Name:       ConsentGuard — GDPR & CCPA Cookie Consent
  * Plugin URI:        https://example.com/consent-guard
  * Description:       Full GDPR & CCPA cookie consent management with granular categories, prior script blocking, Google Consent Mode v2, WP Consent API compatibility, and an anonymized consent audit log.
- * Version:           1.0.5
+ * Version:           1.0.6
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * Author:            ConsentGuard
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'CONSENT_GUARD_VERSION', '1.0.5' );
+define( 'CONSENT_GUARD_VERSION', '1.0.6' );
 define( 'CONSENT_GUARD_FILE', __FILE__ );
 define( 'CONSENT_GUARD_PATH', plugin_dir_path( __FILE__ ) );
 define( 'CONSENT_GUARD_URL', plugin_dir_url( __FILE__ ) );
@@ -57,7 +57,12 @@ function consent_guard_activate_single_site() {
  */
 function consent_guard_activate( $network_wide = false ) {
 	if ( is_multisite() && $network_wide ) {
-		$site_ids = get_sites( array( 'fields' => 'ids' ) );
+		$site_ids = get_sites(
+			array(
+				'fields' => 'ids',
+				'number' => 0,
+			)
+		);
 		foreach ( $site_ids as $site_id ) {
 			switch_to_blog( (int) $site_id );
 			consent_guard_activate_single_site();
@@ -76,10 +81,7 @@ register_activation_hook( __FILE__, 'consent_guard_activate' );
  * @return void
  */
 function consent_guard_deactivate_single_site() {
-	$timestamp = wp_next_scheduled( 'consent_guard_purge_old_logs' );
-	if ( $timestamp ) {
-		wp_unschedule_event( $timestamp, 'consent_guard_purge_old_logs' );
-	}
+	wp_clear_scheduled_hook( 'consent_guard_purge_old_logs' );
 }
 
 /**
@@ -90,7 +92,12 @@ function consent_guard_deactivate_single_site() {
  */
 function consent_guard_deactivate( $network_wide = false ) {
 	if ( is_multisite() && $network_wide ) {
-		$site_ids = get_sites( array( 'fields' => 'ids' ) );
+		$site_ids = get_sites(
+			array(
+				'fields' => 'ids',
+				'number' => 0,
+			)
+		);
 		foreach ( $site_ids as $site_id ) {
 			switch_to_blog( (int) $site_id );
 			consent_guard_deactivate_single_site();

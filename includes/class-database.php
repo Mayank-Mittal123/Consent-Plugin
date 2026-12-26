@@ -52,7 +52,10 @@ class Consent_Guard_Database {
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 		dbDelta( $sql );
 
-		update_option( 'consent_guard_db_version', CONSENT_GUARD_DB_VERSION );
+		$table_exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_name ) );
+		if ( $table_exists === $table_name ) {
+			update_option( 'consent_guard_db_version', CONSENT_GUARD_DB_VERSION );
+		}
 	}
 
 	/**
@@ -148,13 +151,13 @@ class Consent_Guard_Database {
 			return false;
 		}
 
-		$consent_id = substr( sanitize_text_field( $data['consent_id'] ?? '' ), 0, 64 );
+		$consent_id = isset( $data['consent_id'] ) && is_scalar( $data['consent_id'] ) ? substr( sanitize_text_field( (string) $data['consent_id'] ), 0, 64 ) : '';
 		if ( '' === $consent_id ) {
 			return false;
 		}
 
 		$ip         = self::get_client_ip();
-		$user_agent = isset( $_SERVER['HTTP_USER_AGENT'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_USER_AGENT'] ) ) : '';
+		$user_agent = isset( $_SERVER['HTTP_USER_AGENT'] ) && is_string( $_SERVER['HTTP_USER_AGENT'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_USER_AGENT'] ) ) : '';
 
 		$categories = isset( $data['categories'] ) && is_array( $data['categories'] ) ? $data['categories'] : array();
 		$normalized = array(
@@ -169,17 +172,22 @@ class Consent_Guard_Database {
 			$encoded_categories = '{}';
 		}
 
+		$raw_version = isset( $data['consent_version'] ) && is_scalar( $data['consent_version'] ) ? (string) $data['consent_version'] : (string) Consent_Guard_Settings::get( 'consent_version', '1.0' );
+		$raw_mode    = isset( $data['compliance_mode'] ) && is_scalar( $data['compliance_mode'] ) ? (string) $data['compliance_mode'] : (string) Consent_Guard_Settings::get( 'compliance_mode', 'both' );
+		$raw_action  = isset( $data['action'] ) && is_scalar( $data['action'] ) ? (string) $data['action'] : 'custom';
+		$raw_url     = isset( $data['page_url'] ) && is_string( $data['page_url'] ) ? $data['page_url'] : '';
+
 		$inserted = $wpdb->insert(
 			self::get_table_name(),
 			array(
 				'consent_id'      => $consent_id,
-				'consent_version' => substr( sanitize_text_field( $data['consent_version'] ?? Consent_Guard_Settings::get( 'consent_version', '1.0' ) ), 0, 32 ),
+				'consent_version' => substr( sanitize_text_field( $raw_version ), 0, 32 ),
 				'ip_hash'         => self::anonymize_hash( $ip ),
 				'user_agent_hash' => $user_agent ? self::anonymize_hash( $user_agent ) : '',
-				'compliance_mode' => substr( sanitize_key( $data['compliance_mode'] ?? Consent_Guard_Settings::get( 'compliance_mode', 'both' ) ), 0, 16 ),
-				'action'          => substr( sanitize_key( $data['action'] ?? 'custom' ), 0, 32 ),
+				'compliance_mode' => substr( sanitize_key( $raw_mode ), 0, 16 ),
+				'action'          => substr( sanitize_key( $raw_action ), 0, 32 ),
 				'categories'      => $encoded_categories,
-				'page_url'        => substr( esc_url_raw( $data['page_url'] ?? '' ), 0, 500 ),
+				'page_url'        => substr( esc_url_raw( $raw_url ), 0, 500 ),
 				'created_at'      => current_time( 'mysql', true ),
 			),
 			array( '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s' )
@@ -314,7 +322,12 @@ class Consent_Guard_Database {
 		global $wpdb;
 		$table = self::get_table_name();
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-		$wpdb->query( "TRUNCATE TABLE {$table}" );
+		$result = $wpdb->query( "TRUNCATE TABLE {$table}" );
+		if ( false === $result ) {
+			// Fallback for MySQL accounts without DROP privilege required by TRUNCATE.
+			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			$wpdb->query( "DELETE FROM {$table}" );
+		}
 	}
 
 	/**
@@ -373,7 +386,10 @@ class Consent_Guard_Database {
 				'IP Hash (SHA-256)',
 				'Page URL',
 				'Timestamp (UTC)',
-			)
+			),
+			',',
+			'"',
+			'\\'
 		);
 
 		$page     = 1;
@@ -410,7 +426,10 @@ class Consent_Guard_Database {
 						self::escape_csv_cell( $row['ip_hash'] ),
 						self::escape_csv_cell( $row['page_url'] ),
 						self::escape_csv_cell( $row['created_at'] ),
-					)
+					),
+					',',
+					'"',
+					'\\'
 				);
 			}
 

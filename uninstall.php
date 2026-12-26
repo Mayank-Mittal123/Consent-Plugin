@@ -29,11 +29,17 @@ function consent_guard_uninstall_single_site() {
 		delete_option( 'consent_guard_settings' );
 		delete_option( 'consent_guard_db_version' );
 		delete_option( 'consent_guard_salt' );
+		wp_clear_scheduled_hook( 'consent_guard_purge_old_logs' );
 	}
 }
 
 if ( is_multisite() ) {
-	$site_ids = get_sites( array( 'fields' => 'ids' ) );
+	$site_ids = get_sites(
+		array(
+			'fields' => 'ids',
+			'number' => 0,
+		)
+	);
 	foreach ( $site_ids as $site_id ) {
 		switch_to_blog( (int) $site_id );
 		consent_guard_uninstall_single_site();

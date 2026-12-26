@@ -46,13 +46,13 @@ class Consent_Guard_Frontend {
 
 		$custom_css = sprintf(
 			':root,#cg-root{--cg-bg:%1$s;--cg-text:%2$s;--cg-accent:%3$s;--cg-primary-bg:%4$s;--cg-primary-text:%5$s;--cg-secondary-bg:%6$s;--cg-secondary-text:%7$s;--cg-radius:%8$dpx;}',
-			esc_attr( $settings['bg_color'] ),
-			esc_attr( $settings['text_color'] ),
-			esc_attr( $settings['accent_color'] ),
-			esc_attr( $settings['primary_btn_bg'] ),
-			esc_attr( $settings['primary_btn_text'] ),
-			esc_attr( $settings['secondary_btn_bg'] ),
-			esc_attr( $settings['secondary_btn_text'] ),
+			esc_attr( Consent_Guard_Settings::sanitize_hex( $settings['bg_color'], '#ffffff' ) ),
+			esc_attr( Consent_Guard_Settings::sanitize_hex( $settings['text_color'], '#1e293b' ) ),
+			esc_attr( Consent_Guard_Settings::sanitize_hex( $settings['accent_color'], '#2563eb' ) ),
+			esc_attr( Consent_Guard_Settings::sanitize_hex( $settings['primary_btn_bg'], '#2563eb' ) ),
+			esc_attr( Consent_Guard_Settings::sanitize_hex( $settings['primary_btn_text'], '#ffffff' ) ),
+			esc_attr( Consent_Guard_Settings::sanitize_hex( $settings['secondary_btn_bg'], '#f1f5f9' ) ),
+			esc_attr( Consent_Guard_Settings::sanitize_hex( $settings['secondary_btn_text'], '#0f172a' ) ),
 			absint( $settings['border_radius'] )
 		);
 		wp_add_inline_style( 'consent-guard-frontend', $custom_css );
@@ -147,13 +147,13 @@ class Consent_Guard_Frontend {
 		);
 		$root_style = sprintf(
 			'--cg-bg:%1$s;--cg-text:%2$s;--cg-accent:%3$s;--cg-primary-bg:%4$s;--cg-primary-text:%5$s;--cg-secondary-bg:%6$s;--cg-secondary-text:%7$s;--cg-radius:%8$dpx;',
-			esc_attr( $settings['bg_color'] ),
-			esc_attr( $settings['text_color'] ),
-			esc_attr( $settings['accent_color'] ),
-			esc_attr( $settings['primary_btn_bg'] ),
-			esc_attr( $settings['primary_btn_text'] ),
-			esc_attr( $settings['secondary_btn_bg'] ),
-			esc_attr( $settings['secondary_btn_text'] ),
+			esc_attr( Consent_Guard_Settings::sanitize_hex( $settings['bg_color'], '#ffffff' ) ),
+			esc_attr( Consent_Guard_Settings::sanitize_hex( $settings['text_color'], '#1e293b' ) ),
+			esc_attr( Consent_Guard_Settings::sanitize_hex( $settings['accent_color'], '#2563eb' ) ),
+			esc_attr( Consent_Guard_Settings::sanitize_hex( $settings['primary_btn_bg'], '#2563eb' ) ),
+			esc_attr( Consent_Guard_Settings::sanitize_hex( $settings['primary_btn_text'], '#ffffff' ) ),
+			esc_attr( Consent_Guard_Settings::sanitize_hex( $settings['secondary_btn_bg'], '#f1f5f9' ) ),
+			esc_attr( Consent_Guard_Settings::sanitize_hex( $settings['secondary_btn_text'], '#0f172a' ) ),
 			absint( $settings['border_radius'] )
 		);
 		?>
@@ -325,6 +325,10 @@ class Consent_Guard_Frontend {
 	 * @return string
 	 */
 	public function shortcode_settings_button( $atts ) {
+		if ( ! Consent_Guard_Settings::get( 'enabled', true ) ) {
+			return '';
+		}
+
 		$atts = shortcode_atts(
 			array(
 				'label' => Consent_Guard_Settings::get( 'reopen_button_label', __( 'Cookie Settings', 'consent-guard' ) ),
@@ -348,6 +352,10 @@ class Consent_Guard_Frontend {
 	 * @return string
 	 */
 	public function shortcode_do_not_sell( $atts ) {
+		if ( ! Consent_Guard_Settings::get( 'enabled', true ) ) {
+			return '';
+		}
+
 		$atts = shortcode_atts(
 			array(
 				'label' => Consent_Guard_Settings::get( 'do_not_sell_label', __( 'Do Not Sell or Share My Personal Information', 'consent-guard' ) ),
@@ -370,6 +378,10 @@ class Consent_Guard_Frontend {
 	 * @return string
 	 */
 	public function shortcode_consent_status() {
+		if ( ! Consent_Guard_Settings::get( 'enabled', true ) ) {
+			return '';
+		}
+
 		return '<div class="cg-status-widget" data-cg-status-widget></div>';
 	}
 }

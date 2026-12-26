@@ -132,16 +132,32 @@ class Consent_Guard_REST_API {
 			}
 		}
 
-		// Lightweight per-IP-hash rate limit (30 writes per minute).
+		// Reject explicit cross-site browser fetches via Fetch Metadata header.
+		$sec_fetch_site = $request->get_header( 'sec_fetch_site' );
+		if ( is_string( $sec_fetch_site ) && 'cross-site' === strtolower( trim( $sec_fetch_site ) ) ) {
+			return new WP_Error( 'consent_guard_cross_site', __( 'Cross-origin consent log rejected.', 'consent-guard' ), array( 'status' => 403 ) );
+		}
+
+		// Fixed-window per-IP-hash rate limit (30 writes per minute).
 		$ip_hash       = Consent_Guard_Database::anonymize_hash( Consent_Guard_Database::get_client_ip() );
 		$transient_key = 'cg_rl_' . substr( $ip_hash, 0, 20 );
-		$hits          = (int) get_transient( $transient_key );
+		$now           = time();
+		$bucket        = get_transient( $transient_key );
 
-		if ( $hits >= 30 ) {
+		if ( ! is_array( $bucket ) || empty( $bucket['reset'] ) || (int) $bucket['reset'] <= $now ) {
+			$bucket = array(
+				'count' => 0,
+				'reset' => $now + MINUTE_IN_SECONDS,
+			);
+		}
+
+		if ( (int) $bucket['count'] >= 30 ) {
 			return new WP_Error( 'consent_guard_rate_limited', __( 'Too many consent updates. Please try again shortly.', 'consent-guard' ), array( 'status' => 429 ) );
 		}
 
-		set_transient( $transient_key, $hits + 1, MINUTE_IN_SECONDS );
+		$bucket['count'] = (int) $bucket['count'] + 1;
+		$ttl             = max( 1, (int) $bucket['reset'] - $now );
+		set_transient( $transient_key, $bucket, $ttl );
 
 		return true;
 	}
@@ -169,12 +185,20 @@ class Consent_Guard_REST_API {
 			)
 		);
 
+		if ( ! $row_id ) {
+			return new WP_Error(
+				'consent_guard_log_failed',
+				__( 'Unable to record consent log entry.', 'consent-guard' ),
+				array( 'status' => 500 )
+			);
+		}
+
 		return new WP_REST_Response(
 			array(
-				'logged' => (bool) $row_id,
-				'id'     => $row_id ? $row_id : 0,
+				'logged' => true,
+				'id'     => $row_id,
 			),
-			$row_id ? 201 : 200
+			201
 		);
 	}
 }

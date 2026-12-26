@@ -11,6 +11,8 @@
 
 	var cfg = window.consentGuardConfig || {};
 	var CATEGORIES = ['necessary', 'preferences', 'analytics', 'marketing'];
+	var VALID_ACTIONS = ['accept_all', 'reject_all', 'custom', 'do_not_sell', 'gpc_opt_out', 'withdraw'];
+	var wpConsentTypeDefined = false;
 
 	var state = {
 		id: '',
@@ -111,7 +113,19 @@
 	}
 
 	function syncWpConsentApi(categories) {
-		if (!cfg.wpConsentApi || typeof window.wp_set_consent !== 'function') {
+		if (!cfg.wpConsentApi) {
+			return;
+		}
+		if (!wpConsentTypeDefined) {
+			window.wp_consent_type = cfg.complianceMode === 'ccpa' ? 'optout' : 'optin';
+			wpConsentTypeDefined = true;
+			try {
+				document.dispatchEvent(new CustomEvent('wp_consent_type_defined'));
+			} catch (e) {
+				// Ignore in legacy browsers.
+			}
+		}
+		if (typeof window.wp_set_consent !== 'function') {
 			return;
 		}
 		window.wp_set_consent('functional', 'allow');
@@ -123,6 +137,7 @@
 
 	function unblockScripts(categories) {
 		var scripts = document.querySelectorAll('script[type="text/plain"][data-consent-category]');
+		var queue = [];
 		for (var i = 0; i < scripts.length; i++) {
 			var placeholder = scripts[i];
 			var cat = placeholder.getAttribute('data-consent-category');
@@ -132,6 +147,15 @@
 			}
 
 			placeholder.setAttribute('data-consent-executed', 'true');
+			queue.push(placeholder);
+		}
+
+		function runNext(index) {
+			if (index >= queue.length) {
+				return;
+			}
+
+			var placeholder = queue[index];
 			var liveScript = document.createElement('script');
 
 			var originalType = placeholder.getAttribute('data-consent-original-type');
@@ -141,6 +165,8 @@
 				var attr = placeholder.attributes[j];
 				if (
 					attr.name === 'type' ||
+					attr.name === 'async' ||
+					attr.name === 'defer' ||
 					attr.name === 'data-consent-src' ||
 					attr.name === 'data-consent-category' ||
 					attr.name === 'data-consent-rule' ||
@@ -154,16 +180,33 @@
 
 			var src = placeholder.getAttribute('data-consent-src');
 			if (src) {
+				var advanced = false;
+				var advance = function () {
+					if (!advanced) {
+						advanced = true;
+						runNext(index + 1);
+					}
+				};
 				liveScript.async = false;
+				liveScript.addEventListener('load', advance);
+				liveScript.addEventListener('error', advance);
 				liveScript.src = src;
+
+				if (placeholder.parentNode) {
+					placeholder.parentNode.insertBefore(liveScript, placeholder.nextSibling);
+				} else {
+					advance();
+				}
 			} else {
 				liveScript.textContent = placeholder.textContent;
-			}
-
-			if (placeholder.parentNode) {
-				placeholder.parentNode.insertBefore(liveScript, placeholder.nextSibling);
+				if (placeholder.parentNode) {
+					placeholder.parentNode.insertBefore(liveScript, placeholder.nextSibling);
+				}
+				runNext(index + 1);
 			}
 		}
+
+		runNext(0);
 	}
 
 	function syncIframes(categories) {
@@ -272,7 +315,9 @@
 			}
 		}
 
-		syncGoogleConsentMode(state.categories, isUserAction);
+		if (isUserAction || state.hasExplicitConsent) {
+			syncGoogleConsentMode(state.categories, isUserAction);
+		}
 		syncWpConsentApi(state.categories);
 		unblockScripts(state.categories);
 		syncIframes(state.categories);
@@ -298,7 +343,7 @@
 
 		state.version = cfg.consentVersion || '1.0';
 		state.timestamp = Math.floor(Date.now() / 1000);
-		state.action = action || 'custom';
+		state.action = VALID_ACTIONS.indexOf(action) !== -1 ? action : 'custom';
 		state.hasExplicitConsent = true;
 
 		var cookiePayload = {
@@ -538,10 +583,27 @@
 		}
 
 		document.addEventListener('keydown', function (e) {
+			var modal = getEl('cg-modal');
+			if (!modal || modal.hidden) {
+				return;
+			}
 			if (e.key === 'Escape') {
-				var modal = getEl('cg-modal');
-				if (modal && !modal.hidden) {
-					closeModal();
+				closeModal();
+				return;
+			}
+			if (e.key === 'Tab') {
+				var focusable = modal.querySelectorAll('button:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])');
+				if (!focusable.length) {
+					return;
+				}
+				var first = focusable[0];
+				var last = focusable[focusable.length - 1];
+				if (e.shiftKey && document.activeElement === first) {
+					e.preventDefault();
+					last.focus();
+				} else if (!e.shiftKey && document.activeElement === last) {
+					e.preventDefault();
+					first.focus();
 				}
 			}
 		});

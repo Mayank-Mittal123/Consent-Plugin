@@ -4,7 +4,7 @@ Tags: gdpr, ccpa, cookie consent, google consent mode, wp consent api, privacy
 Requires at least: 6.0
 Tested up to: 6.7
 Requires PHP: 7.4
-Stable tag: 1.0.5
+Stable tag: 1.0.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -47,6 +47,10 @@ Add `type="text/plain"` and `data-consent-category="analytics"` (or `preferences
 No. Before saving any record to the consent audit log, ConsentGuard hashes the visitor IP with a site-specific cryptographic salt (`SHA-256`) so records remain verifiable without storing raw PII.
 
 == Changelog ==
+
+= 1.0.6 =
+* Security hardening: prevent PHP 8+ TypeError DoS from malformed array cookies and POST settings inputs, add `Sec-Fetch-Site: cross-site` rejection and fixed-window rate limiting on the REST audit log endpoint, return proper HTTP 403/405/500 error status codes, and re-validate CSS hex colors on output.
+* Bug fixes: fixed "Restore Defaults" on the Script Blocking tab failing to persist, fixed prior script-blocking bypass on multi-tag `script_loader_tag` outputs and unquoted `src`/`type` attributes for `<script>` and `<iframe>` tags, fixed sequential external/inline script unblocking execution order, stopped premature Google Consent Mode v2 `update` calls before explicit consent, added `wp_consent_type` / `wp_consent_type_defined` WP Consent API signaling, hid shortcodes when the plugin is disabled, added modal keyboard focus trapping, added `DELETE FROM` fallback for `TRUNCATE TABLE`, added PHP 8.4 `fputcsv()` compatibility, removed the 100-site Multisite cap (`number => 0`), and fixed mobile banner padding CSS specificity.
 
 = 1.0.5 =
 * Security hardening: prevent IP header spoofing on REST rate limiting, reject malformed/null Origin and Referer headers, enforce POST for destructive admin actions, tighten REST parameter validation, escape inline JSON against script-tag breakout, and strengthen CSV formula-injection escaping.

@@ -539,7 +539,7 @@
 }
 
 @media (max-width: 640px) {
-	.cg-banner {
+	#cg-root #cg-banner.cg-banner {
 		padding: 16px;
 	}
 

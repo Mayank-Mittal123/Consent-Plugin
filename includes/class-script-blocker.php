@@ -195,8 +195,8 @@ class Consent_Guard_Script_Blocker {
 			return $full_tag;
 		}
 
-		// Ignore non-executable data scripts such as JSON-LD, templates, import maps, or speculation rules.
-		if ( preg_match( '/(?<=[\s])type\s*=\s*["\']\s*(application\/(?:ld\+)?json|text\/plain|text\/html|text\/template|importmap|speculationrules)\s*["\']/i', $attrs ) ) {
+		// Ignore non-executable data scripts such as JSON-LD, templates, import maps, or speculation rules (quoted or unquoted).
+		if ( preg_match( '/(?<=[\s])type\s*=\s*(?:["\']\s*(application\/(?:ld\+)?json|text\/plain|text\/html|text\/template|importmap|speculationrules)\s*["\']|(application\/(?:ld\+)?json|text\/plain|text\/html|text\/template|importmap|speculationrules)(?=[\s>]|$))/i', $attrs ) ) {
 			return $full_tag;
 		}
 
@@ -242,10 +242,13 @@ class Consent_Guard_Script_Blocker {
 		$category = esc_attr( $matched_rule['category'] );
 		$rule_id  = esc_attr( $matched_rule['id'] );
 
-		// Replace src attribute inside the opening <iframe> tag only (avoid matching data-src or inner HTML).
-		$rewritten_attrs = preg_replace(
-			'/(?<=[\s])src\s*=\s*(["\'])([^"\']*)\1/i',
-			'src="about:blank" data-consent-src=$1$2$1 data-consent-category="' . $category . '" data-consent-rule="' . $rule_id . '"',
+		// Replace src attribute inside the opening <iframe> tag only (supports quoted and unquoted src, avoids data-src).
+		$rewritten_attrs = preg_replace_callback(
+			'/(?<=[\s])src\s*=\s*(?:(["\'])([^"\']*)\1|([^\s"\'<>`]+))/i',
+			function ( $src_match ) use ( $category, $rule_id ) {
+				$raw_src = '' !== $src_match[1] ? $src_match[2] : $src_match[3];
+				return 'src="about:blank" data-consent-src="' . esc_attr( $raw_src ) . '" data-consent-category="' . $category . '" data-consent-rule="' . $rule_id . '"';
+			},
 			$attrs,
 			1
 		);
@@ -337,18 +340,33 @@ class Consent_Guard_Script_Blocker {
 			function ( $open_match ) use ( $category, $rule_id ) {
 				$attrs = $open_match[1];
 
-				// Preserve original type if it was a module (avoid matching data-type).
+				// Skip individual script tags that are already gated, exempt, or non-executable data blocks.
+				if ( false !== stripos( $attrs, 'data-consent-ignore' ) ||
+					false !== stripos( $attrs, 'data-consent-category' ) ||
+					preg_match( '/(?<=[\s])type\s*=\s*(?:["\']\s*(application\/(?:ld\+)?json|text\/plain|text\/html|text\/template|importmap|speculationrules)\s*["\']|(application\/(?:ld\+)?json|text\/plain|text\/html|text\/template|importmap|speculationrules)(?=[\s>]|$))/i', $attrs ) ) {
+					return $open_match[0];
+				}
+
+				// Preserve original type if it was a module (supports quoted and unquoted type; avoids data-type).
 				$original_type = '';
-				if ( preg_match( '/(?<=[\s])type\s*=\s*["\']([^"\']+)["\']/i', $attrs, $type_match ) ) {
-					$original_type = trim( $type_match[1] );
-					$attrs_no_type = preg_replace( '/(?<=[\s])type\s*=\s*["\'][^"\']*["\']/i', '', $attrs );
+				if ( preg_match( '/(?<=[\s])type\s*=\s*(?:(["\'])([^"\']*)\1|([^\s"\'=<>`]+))/i', $attrs, $type_match ) ) {
+					$original_type = trim( '' !== $type_match[1] ? $type_match[2] : $type_match[3] );
+					$attrs_no_type = preg_replace( '/(?<=[\s])type\s*=\s*(?:(["\'])[^"\']*\1|[^\s"\'=<>`]+)/i', '', $attrs );
 					if ( is_string( $attrs_no_type ) ) {
 						$attrs = $attrs_no_type;
 					}
 				}
 
-				// Rename src -> data-consent-src so the browser does not prefetch/execute it (avoid matching data-src).
-				$attrs_no_src = preg_replace( '/(?<=[\s])src\s*=\s*(["\'])([^"\']*)\1/i', 'data-consent-src=$1$2$1', $attrs, 1 );
+				// Rename src -> data-consent-src so the browser does not prefetch/execute it (supports quoted and unquoted src; avoids data-src).
+				$attrs_no_src = preg_replace_callback(
+					'/(?<=[\s])src\s*=\s*(?:(["\'])([^"\']*)\1|([^\s"\'<>`]+))/i',
+					function ( $src_match ) {
+						$raw_src = '' !== $src_match[1] ? $src_match[2] : $src_match[3];
+						return 'data-consent-src="' . esc_attr( $raw_src ) . '"';
+					},
+					$attrs,
+					1
+				);
 				if ( is_string( $attrs_no_src ) ) {
 					$attrs = $attrs_no_src;
 				}
@@ -360,8 +378,7 @@ class Consent_Guard_Script_Blocker {
 
 				return '<script' . $extra . $attrs . '>';
 			},
-			$tag,
-			1
+			$tag
 		);
 
 		return is_string( $rewritten ) ? $rewritten : $tag;
