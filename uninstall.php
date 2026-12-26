@@ -36,6 +36,9 @@ function consent_guard_uninstall_single_site() {
 		delete_option( 'consent_guard_schema_failed' );
 		delete_transient( 'consent_guard_unsanitized_url_count' );
 		delete_transient( 'consent_guard_upgrade_backoff' );
+		if ( function_exists( 'delete_metadata' ) ) {
+			delete_metadata( 'user', 0, '_consent_guard_consent_ids', '', true );
+		}
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		$wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE 'cg\_rlb\_%' OR option_name LIKE '\_transient\_cg\_rlf\_%' OR option_name LIKE '\_transient\_timeout\_cg\_rlf\_%'" );
 		wp_clear_scheduled_hook( 'consent_guard_purge_old_logs' );

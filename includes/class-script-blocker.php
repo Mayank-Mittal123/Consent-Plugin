@@ -240,9 +240,10 @@ class Consent_Guard_Script_Blocker {
 		$has_script = false !== stripos( $html, '<script' );
 		$has_iframe = false !== stripos( $html, '<iframe' );
 		$has_img    = false !== stripos( $html, '<img' );
+		$has_source = false !== stripos( $html, '<source' );
 		$has_link   = false !== stripos( $html, '<link' );
 
-		if ( ! $has_script && ! $has_iframe && ! $has_img && ! $has_link ) {
+		if ( ! $has_script && ! $has_iframe && ! $has_img && ! $has_source && ! $has_link ) {
 			return $html;
 		}
 
@@ -257,7 +258,7 @@ class Consent_Guard_Script_Blocker {
 			}
 		}
 
-		return $this->scan_html( $html, '', '', $has_iframe && $has_iframe_rules, $has_img && $has_pixel_rules, $has_link );
+		return $this->scan_html( $html, '', '', $has_iframe && $has_iframe_rules, ( $has_img || $has_source ) && $has_pixel_rules, $has_link );
 	}
 
 	/**
@@ -447,6 +448,20 @@ class Consent_Guard_Script_Blocker {
 				$after_open   = $open_parsed['end_pos'];
 				$full_element = substr( $html, $lt, $after_open - $lt );
 				$output      .= $this->process_img_element( $full_element, $open_parsed );
+				$pos          = $after_open;
+				continue;
+			}
+
+			// 8b. <source> element inside <picture> (srcset / data-srcset tracking pixels).
+			if ( $process_pixels && 'source' === $tag_name ) {
+				$open_parsed = $this->parse_opening_tag( $html, $lt, 6 );
+				if ( null === $open_parsed ) {
+					$output .= substr( $html, $lt );
+					break;
+				}
+				$after_open   = $open_parsed['end_pos'];
+				$full_element = substr( $html, $lt, $after_open - $lt );
+				$output      .= $this->process_source_element( $full_element, $open_parsed );
 				$pos          = $after_open;
 				continue;
 			}
@@ -1123,7 +1138,36 @@ class Consent_Guard_Script_Blocker {
 	}
 
 	/**
-	 * Process a single parsed <img> element to gate matching tracking pixels.
+	 * Normalize URLs inside a comma-separated `srcset` attribute value for matching.
+	 *
+	 * @param string $srcset Raw srcset attribute value.
+	 * @return string
+	 */
+	private function normalize_srcset_for_matching( $srcset ) {
+		if ( ! is_string( $srcset ) || '' === trim( $srcset ) ) {
+			return '';
+		}
+		$decoded = $this->decode_attribute_value( $srcset );
+		$parts   = explode( ',', $decoded );
+		$out     = array();
+		foreach ( $parts as $candidate ) {
+			$candidate = trim( $candidate );
+			if ( '' === $candidate ) {
+				continue;
+			}
+			$pieces   = preg_split( '/\s+/', $candidate, 2 );
+			$url_part = $this->normalize_url_for_matching( $pieces[0] );
+			$desc     = isset( $pieces[1] ) ? ' ' . trim( $pieces[1] ) : '';
+			if ( '' !== $url_part ) {
+				$out[] = $url_part . $desc;
+			}
+		}
+		return implode( ', ', $out );
+	}
+
+	/**
+	 * Process a single parsed <img> element to gate matching tracking pixels
+	 * across `src`, `srcset`, and common lazy-load attributes.
 	 *
 	 * @param string $full_element Original <img ...> tag.
 	 * @param array  $open_parsed  Parsed opening tag.
@@ -1136,13 +1180,16 @@ class Consent_Guard_Script_Blocker {
 			return $full_element;
 		}
 
-		$lazy_attr_names = array( 'data-src', 'data-lazy-src', 'data-litespeed-src', 'data-orig-src' );
-		$src_val         = isset( $attrs_by_key['src'] ) ? (string) $attrs_by_key['src']['value'] : '';
-		$normalized_src  = $this->normalize_url_for_matching( $src_val );
-		$lazy_raw_url    = '';
-		$match_haystack  = $src_val . "\n" . $normalized_src;
+		$lazy_src_attrs    = array( 'data-src', 'data-lazy-src', 'data-litespeed-src', 'data-orig-src' );
+		$srcset_attr_names = array( 'srcset', 'data-srcset', 'data-lazy-srcset', 'data-litespeed-srcset' );
 
-		foreach ( $lazy_attr_names as $lazy_attr ) {
+		$src_val        = isset( $attrs_by_key['src'] ) ? (string) $attrs_by_key['src']['value'] : '';
+		$normalized_src = $this->normalize_url_for_matching( $src_val );
+		$lazy_raw_url   = '';
+		$raw_srcset     = '';
+		$match_haystack = $src_val . "\n" . $normalized_src;
+
+		foreach ( $lazy_src_attrs as $lazy_attr ) {
 			if ( isset( $attrs_by_key[ $lazy_attr ] ) && '' !== trim( (string) $attrs_by_key[ $lazy_attr ]['value'] ) ) {
 				$lv              = (string) $attrs_by_key[ $lazy_attr ]['value'];
 				$match_haystack .= "\n" . $lv . "\n" . $this->normalize_url_for_matching( $lv );
@@ -1152,7 +1199,17 @@ class Consent_Guard_Script_Blocker {
 			}
 		}
 
-		if ( '' === $src_val && '' === $lazy_raw_url ) {
+		foreach ( $srcset_attr_names as $ss_attr ) {
+			if ( isset( $attrs_by_key[ $ss_attr ] ) && '' !== trim( (string) $attrs_by_key[ $ss_attr ]['value'] ) ) {
+				$sv              = (string) $attrs_by_key[ $ss_attr ]['value'];
+				$match_haystack .= "\n" . $sv . "\n" . $this->normalize_srcset_for_matching( $sv );
+				if ( '' === $raw_srcset ) {
+					$raw_srcset = $sv;
+				}
+			}
+		}
+
+		if ( '' === $src_val && '' === $lazy_raw_url && '' === $raw_srcset ) {
 			return $full_element;
 		}
 
@@ -1173,10 +1230,11 @@ class Consent_Guard_Script_Blocker {
 			return $full_element;
 		}
 
-		$effective_src = '' !== $normalized_src ? $normalized_src : $this->normalize_url_for_matching( $lazy_raw_url );
-		$blank_gif     = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
-		$new_attrs     = array();
-		$added_src     = false;
+		$effective_src    = '' !== $normalized_src ? $normalized_src : ( '' !== $lazy_raw_url ? $this->normalize_url_for_matching( $lazy_raw_url ) : '' );
+		$effective_srcset = '' !== $raw_srcset ? $this->normalize_srcset_for_matching( $raw_srcset ) : '';
+		$blank_gif        = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+		$new_attrs        = array();
+		$added_src        = false;
 
 		foreach ( $open_parsed['attrs'] as $attr ) {
 			if ( 'src' === $attr['name'] ) {
@@ -1190,7 +1248,7 @@ class Consent_Guard_Script_Blocker {
 				);
 				continue;
 			}
-			if ( in_array( $attr['name'], $lazy_attr_names, true ) ) {
+			if ( in_array( $attr['name'], $lazy_src_attrs, true ) || in_array( $attr['name'], $srcset_attr_names, true ) ) {
 				continue;
 			}
 			$new_attrs[] = $attr;
@@ -1209,13 +1267,24 @@ class Consent_Guard_Script_Blocker {
 			);
 		}
 
-		$new_attrs[] = array(
-			'raw_name'  => 'data-consent-src',
-			'name'      => 'data-consent-src',
-			'has_value' => true,
-			'value'     => esc_attr( $effective_src ),
-			'quote'     => '"',
-		);
+		if ( '' !== $effective_src ) {
+			$new_attrs[] = array(
+				'raw_name'  => 'data-consent-src',
+				'name'      => 'data-consent-src',
+				'has_value' => true,
+				'value'     => esc_attr( $effective_src ),
+				'quote'     => '"',
+			);
+		}
+		if ( '' !== $effective_srcset ) {
+			$new_attrs[] = array(
+				'raw_name'  => 'data-consent-srcset',
+				'name'      => 'data-consent-srcset',
+				'has_value' => true,
+				'value'     => esc_attr( $effective_srcset ),
+				'quote'     => '"',
+			);
+		}
 		$new_attrs[] = array(
 			'raw_name'  => 'data-consent-category',
 			'name'      => 'data-consent-category',
@@ -1233,6 +1302,119 @@ class Consent_Guard_Script_Blocker {
 
 		$close_suffix = $open_parsed['self_closing'] ? ' />' : '>';
 		return '<img' . $this->serialize_attributes( $new_attrs ) . $close_suffix;
+	}
+
+	/**
+	 * Process a single parsed <source> element (e.g. inside <picture>) to gate
+	 * matching tracking pixel `srcset` / `data-srcset` / `src` attributes.
+	 *
+	 * @param string $full_element Original <source ...> tag.
+	 * @param array  $open_parsed  Parsed opening tag.
+	 * @return string
+	 */
+	private function process_source_element( $full_element, array $open_parsed ) {
+		$attrs_by_key = $open_parsed['attrs_by_key'];
+
+		if ( isset( $attrs_by_key['data-consent-category'] ) || $this->has_ignore_attribute( $attrs_by_key ) ) {
+			return $full_element;
+		}
+
+		$lazy_src_attrs    = array( 'data-src', 'data-lazy-src', 'data-litespeed-src', 'data-orig-src' );
+		$srcset_attr_names = array( 'srcset', 'data-srcset', 'data-lazy-srcset', 'data-litespeed-srcset' );
+
+		$src_val        = isset( $attrs_by_key['src'] ) ? (string) $attrs_by_key['src']['value'] : '';
+		$normalized_src = $this->normalize_url_for_matching( $src_val );
+		$lazy_raw_url   = '';
+		$raw_srcset     = '';
+		$match_haystack = $src_val . "\n" . $normalized_src;
+
+		foreach ( $lazy_src_attrs as $lazy_attr ) {
+			if ( isset( $attrs_by_key[ $lazy_attr ] ) && '' !== trim( (string) $attrs_by_key[ $lazy_attr ]['value'] ) ) {
+				$lv              = (string) $attrs_by_key[ $lazy_attr ]['value'];
+				$match_haystack .= "\n" . $lv . "\n" . $this->normalize_url_for_matching( $lv );
+				if ( '' === $lazy_raw_url ) {
+					$lazy_raw_url = $lv;
+				}
+			}
+		}
+
+		foreach ( $srcset_attr_names as $ss_attr ) {
+			if ( isset( $attrs_by_key[ $ss_attr ] ) && '' !== trim( (string) $attrs_by_key[ $ss_attr ]['value'] ) ) {
+				$sv              = (string) $attrs_by_key[ $ss_attr ]['value'];
+				$match_haystack .= "\n" . $sv . "\n" . $this->normalize_srcset_for_matching( $sv );
+				if ( '' === $raw_srcset ) {
+					$raw_srcset = $sv;
+				}
+			}
+		}
+
+		if ( '' === $src_val && '' === $lazy_raw_url && '' === $raw_srcset ) {
+			return $full_element;
+		}
+
+		$matched_rule = null;
+		foreach ( $this->get_active_rules() as $rule ) {
+			if ( 'pixel' !== ( $rule['match_type'] ?? '' ) ) {
+				continue;
+			}
+			foreach ( $rule['tokens'] as $token ) {
+				if ( false !== stripos( $match_haystack, $token ) ) {
+					$matched_rule = $rule;
+					break 2;
+				}
+			}
+		}
+
+		if ( ! $matched_rule ) {
+			return $full_element;
+		}
+
+		$effective_src    = '' !== $normalized_src ? $normalized_src : ( '' !== $lazy_raw_url ? $this->normalize_url_for_matching( $lazy_raw_url ) : '' );
+		$effective_srcset = '' !== $raw_srcset ? $this->normalize_srcset_for_matching( $raw_srcset ) : '';
+		$new_attrs        = array();
+
+		foreach ( $open_parsed['attrs'] as $attr ) {
+			if ( 'src' === $attr['name'] || in_array( $attr['name'], $lazy_src_attrs, true ) || in_array( $attr['name'], $srcset_attr_names, true ) ) {
+				continue;
+			}
+			$new_attrs[] = $attr;
+		}
+
+		if ( '' !== $effective_src ) {
+			$new_attrs[] = array(
+				'raw_name'  => 'data-consent-src',
+				'name'      => 'data-consent-src',
+				'has_value' => true,
+				'value'     => esc_attr( $effective_src ),
+				'quote'     => '"',
+			);
+		}
+		if ( '' !== $effective_srcset ) {
+			$new_attrs[] = array(
+				'raw_name'  => 'data-consent-srcset',
+				'name'      => 'data-consent-srcset',
+				'has_value' => true,
+				'value'     => esc_attr( $effective_srcset ),
+				'quote'     => '"',
+			);
+		}
+		$new_attrs[] = array(
+			'raw_name'  => 'data-consent-category',
+			'name'      => 'data-consent-category',
+			'has_value' => true,
+			'value'     => esc_attr( $matched_rule['category'] ),
+			'quote'     => '"',
+		);
+		$new_attrs[] = array(
+			'raw_name'  => 'data-consent-rule',
+			'name'      => 'data-consent-rule',
+			'has_value' => true,
+			'value'     => esc_attr( $matched_rule['id'] ),
+			'quote'     => '"',
+		);
+
+		$close_suffix = $open_parsed['self_closing'] ? ' />' : '>';
+		return '<source' . $this->serialize_attributes( $new_attrs ) . $close_suffix;
 	}
 
 	/**

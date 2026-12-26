@@ -113,11 +113,6 @@ class Consent_Guard {
 	public function init_modules() {
 		Consent_Guard_Database::maybe_upgrade();
 
-		add_action( 'wp_login', array( $this, 'on_user_login' ), 10, 2 );
-		if ( function_exists( 'is_user_logged_in' ) && is_user_logged_in() ) {
-			$this->link_logged_in_user_consent_id( get_current_user_id() );
-		}
-
 		$this->rest_api->init();
 		$this->integrations->init();
 
@@ -130,44 +125,31 @@ class Consent_Guard {
 	}
 
 	/**
-	 * Link visitor's consent cookie ID to their WordPress user account on login.
+	 * Record a Consent ID made while actively logged in to the user's profile meta
+	 * (capped at 20 IDs) so WordPress Personal Data Export & Erasure can locate
+	 * their own consent choices without ever linking another person's cookie on a
+	 * shared browser.
 	 *
-	 * @param string  $user_login Username.
-	 * @param WP_User $user       Authenticated user object.
+	 * @param int    $user_id    Authenticated WordPress user ID.
+	 * @param string $consent_id Validated Consent ID from the active consent save.
 	 * @return void
 	 */
-	public function on_user_login( $user_login, $user ) {
-		if ( is_object( $user ) && ! empty( $user->ID ) ) {
-			$this->link_logged_in_user_consent_id( (int) $user->ID );
-		}
-	}
-
-	/**
-	 * Store the current visitor's validated Consent ID in user meta (capped at 20 IDs)
-	 * so WordPress's built-in Personal Data Export and Erasure tools can locate their
-	 * audit log entries without requiring custom site filters.
-	 *
-	 * @param int $user_id WordPress user ID.
-	 * @return void
-	 */
-	public function link_logged_in_user_consent_id( $user_id ) {
+	public static function link_user_consent_id( $user_id, $consent_id ) {
 		$user_id = (int) $user_id;
-		if ( $user_id <= 0 || ! function_exists( 'get_user_meta' ) || ! function_exists( 'update_user_meta' ) ) {
+		if ( $user_id <= 0 || ! is_string( $consent_id ) || ! preg_match( '/^[a-zA-Z0-9_-]{8,64}$/', $consent_id ) ) {
 			return;
 		}
-		$cookie = Consent_Guard_Settings::get_visitor_consent_cookie();
-		if ( ! is_array( $cookie ) || empty( $cookie['id'] ) ) {
+		if ( ! function_exists( 'get_user_meta' ) || ! function_exists( 'update_user_meta' ) ) {
 			return;
 		}
-		$cid      = (string) $cookie['id'];
 		$existing = get_user_meta( $user_id, '_consent_guard_consent_ids', true );
 		if ( ! is_array( $existing ) ) {
 			$existing = array();
 		}
-		if ( in_array( $cid, $existing, true ) ) {
+		if ( in_array( $consent_id, $existing, true ) ) {
 			return;
 		}
-		$existing[] = $cid;
+		$existing[] = $consent_id;
 		if ( count( $existing ) > 20 ) {
 			$existing = array_slice( $existing, -20 );
 		}

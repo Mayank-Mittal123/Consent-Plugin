@@ -645,7 +645,20 @@ class Consent_Guard_Admin {
 
 		$has_proxy_signal = ! empty( $_SERVER['HTTP_CF_CONNECTING_IP'] ) || ! empty( $_SERVER['HTTP_X_FORWARDED_FOR'] );
 		if ( $has_proxy_signal && empty( $settings['trusted_proxy_header'] ) && ! has_filter( 'consent_guard_trusted_proxy_headers' ) ) {
-			$checklist_items[] = __( 'A CDN or reverse-proxy header (CF-Connecting-IP / X-Forwarded-For) was detected, but Trusted Proxy / CDN IP Header is set to Direct Connection (REMOTE_ADDR). Configure your proxy header in Integrations & Audit so visitors do not share the 30/min audit rate limit.', 'consent-guard' );
+			$checklist_items[] = __( 'A CDN or reverse-proxy header (CF-Connecting-IP / X-Forwarded-For) was detected, but Trusted Proxy / CDN IP Header is set to Direct Connection (REMOTE_ADDR). Configure your proxy header (and Trusted Proxy IPs/CIDRs when behind multiple proxies) in Integrations & Audit so visitors do not share the 30/min audit rate limit.', 'consent-guard' );
+		}
+
+		if ( ! empty( $settings['script_rules'] ) && is_array( $settings['script_rules'] ) ) {
+			foreach ( $settings['script_rules'] as $rule ) {
+				if ( ! is_array( $rule ) || empty( $rule['enabled'] ) ) {
+					continue;
+				}
+				$rid = (string) ( $rule['id'] ?? '' );
+				if ( in_array( $rid, array( 'gtm', 'gtm-noscript' ), true ) && 'analytics' === (string) ( $rule['category'] ?? '' ) ) {
+					$checklist_items[] = __( 'Google Tag Manager is currently assigned to the Analytics category. If your GTM container loads Marketing/Ads tags without GTM Consent Mode triggers, change its category to Marketing in Script Blocking.', 'consent-guard' );
+					break;
+				}
+			}
 		}
 
 		if ( ! empty( $checklist_items ) || $unsanitized_count > 0 ) {

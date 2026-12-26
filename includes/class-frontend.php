@@ -96,6 +96,7 @@ class Consent_Guard_Frontend {
 				'wpConsentApi'       => ! empty( $settings['wp_consent_api_enabled'] ),
 				'auditLogEnabled'    => ! empty( $settings['audit_log_enabled'] ),
 				'restLogUrl'         => esc_url_raw( rest_url( Consent_Guard_REST_API::REST_NAMESPACE . '/log' ) ),
+				'restNonce'          => ( function_exists( 'is_user_logged_in' ) && is_user_logged_in() ) ? wp_create_nonce( 'wp_rest' ) : '',
 				'categoryLabels'     => array(
 					'necessary'   => $settings['cat_necessary_title'],
 					'preferences' => $settings['cat_preferences_title'],

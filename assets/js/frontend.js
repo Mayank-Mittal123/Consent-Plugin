@@ -1007,13 +1007,37 @@
 	}
 
 	function syncPixelsAndLinks(categories) {
-		var imgs = document.querySelectorAll('img[data-consent-category][data-consent-src]');
+		var imgs = document.querySelectorAll('img[data-consent-category][data-consent-src], img[data-consent-category][data-consent-srcset]');
 		for (var i = 0; i < imgs.length; i++) {
 			var img = imgs[i];
 			var cat = img.getAttribute('data-consent-category');
+			if (!hasCategoryConsent(categories, cat)) {
+				continue;
+			}
 			var src = img.getAttribute('data-consent-src');
-			if (hasCategoryConsent(categories, cat) && src && img.getAttribute('src') !== src) {
+			var srcset = img.getAttribute('data-consent-srcset');
+			if (srcset && img.getAttribute('srcset') !== srcset) {
+				img.setAttribute('srcset', srcset);
+			}
+			if (src && img.getAttribute('src') !== src) {
 				img.setAttribute('src', src);
+			}
+		}
+
+		var sources = document.querySelectorAll('source[data-consent-category][data-consent-srcset], source[data-consent-category][data-consent-src]');
+		for (var s = 0; s < sources.length; s++) {
+			var source = sources[s];
+			var sCat = source.getAttribute('data-consent-category');
+			if (!hasCategoryConsent(categories, sCat)) {
+				continue;
+			}
+			var sSrcset = source.getAttribute('data-consent-srcset');
+			var sSrc = source.getAttribute('data-consent-src');
+			if (sSrcset && source.getAttribute('srcset') !== sSrcset) {
+				source.setAttribute('srcset', sSrcset);
+			}
+			if (sSrc && source.getAttribute('src') !== sSrc) {
+				source.setAttribute('src', sSrc);
 			}
 		}
 
@@ -1079,13 +1103,18 @@
 		};
 		var body = JSON.stringify(reqBody);
 		var maxAttempts = 3;
+		var useNonce = typeof cfg.restNonce === 'string' && cfg.restNonce.length > 0;
 
-		function attempt(tryNum) {
+		function attempt(tryNum, withNonce) {
+			var reqHeaders = {
+				'Content-Type': 'application/json'
+			};
+			if (withNonce && cfg.restNonce) {
+				reqHeaders['X-WP-Nonce'] = cfg.restNonce;
+			}
 			return fetch(cfg.restLogUrl, {
 				method: 'POST',
-				headers: {
-					'Content-Type': 'application/json'
-				},
+				headers: reqHeaders,
 				body: body,
 				keepalive: true,
 				credentials: 'same-origin'
@@ -1094,12 +1123,16 @@
 					return { ok: true, status: response.status };
 				}
 				var status = response ? response.status : 0;
+				// If a stale nonce caused HTTP 403, retry immediately without X-WP-Nonce so logging never fails.
+				if (status === 403 && withNonce) {
+					return attempt(tryNum, false);
+				}
 				var retryable = status === 429 || status >= 500 || status === 0;
 				if (retryable && tryNum < maxAttempts) {
 					return new Promise(function (resolve) {
 						setTimeout(resolve, tryNum * 400);
 					}).then(function () {
-						return attempt(tryNum + 1);
+						return attempt(tryNum + 1, withNonce);
 					});
 				}
 				notifyAuditFailure(status, 'HTTP ' + status, payload);
@@ -1109,7 +1142,7 @@
 					return new Promise(function (resolve) {
 						setTimeout(resolve, tryNum * 400);
 					}).then(function () {
-						return attempt(tryNum + 1);
+						return attempt(tryNum + 1, withNonce);
 					});
 				}
 				notifyAuditFailure(0, err && err.message ? err.message : 'Network error', payload);
@@ -1117,7 +1150,7 @@
 			});
 		}
 
-		return attempt(1);
+		return attempt(1, useNonce);
 	}
 
 	function clearSyncStorageSignal() {

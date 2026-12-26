@@ -594,6 +594,14 @@ class Consent_Guard_REST_API {
 			);
 		}
 
+		// Link Consent ID only when the choice is actively recorded by an authenticated logged-in user.
+		if ( function_exists( 'is_user_logged_in' ) && is_user_logged_in() && function_exists( 'get_current_user_id' ) && class_exists( 'Consent_Guard' ) ) {
+			$uid = (int) get_current_user_id();
+			if ( $uid > 0 ) {
+				Consent_Guard::link_user_consent_id( $uid, $consent_id );
+			}
+		}
+
 		$deduplicated = ! empty( $result['deduplicated'] );
 
 		$response = new WP_REST_Response(
@@ -605,7 +613,7 @@ class Consent_Guard_REST_API {
 			$deduplicated ? 200 : 201
 		);
 		if ( method_exists( $response, 'header' ) ) {
-			$response->header( 'X-ConsentGuard-API-Version', defined( 'CONSENT_GUARD_VERSION' ) ? CONSENT_GUARD_VERSION : '1.1.4' );
+			$response->header( 'X-ConsentGuard-API-Version', defined( 'CONSENT_GUARD_VERSION' ) ? CONSENT_GUARD_VERSION : '1.1.5' );
 		}
 
 		return $response;
