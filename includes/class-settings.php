@@ -555,6 +555,9 @@ class Consent_Guard_Settings {
 		}
 
 		if ( $is_tab_form || array_key_exists( 'consent_version', $input ) ) {
+			if ( ! empty( $current['consent_version'] ) ) {
+				self::record_known_consent_version( (string) $current['consent_version'] );
+			}
 			$version                    = ! empty( $input['consent_version'] ) && is_scalar( $input['consent_version'] ) ? substr( sanitize_text_field( (string) $input['consent_version'] ), 0, 32 ) : '1.0';
 			$current['consent_version'] = '' !== $version ? $version : '1.0';
 			self::record_known_consent_version( $current['consent_version'] );

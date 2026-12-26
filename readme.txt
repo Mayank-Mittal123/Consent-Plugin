@@ -4,7 +4,7 @@ Tags: gdpr, ccpa, cookie consent, google consent mode, wp consent api, privacy
 Requires at least: 6.0
 Tested up to: 6.7
 Requires PHP: 7.4
-Stable tag: 1.0.8
+Stable tag: 1.0.9
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -23,12 +23,12 @@ Source & Issue Tracker: https://github.com/Mayank-Mittal123/Consent-Plugin
 * **Prior Script & Iframe Blocking**: Uses an HTML-aware tokenizer to automatically block matching enqueued scripts and inline/HTML `<script>` or `<iframe>` tags (including both `src` and `srcdoc`, HTML-encoded URLs, and HTML fragments) until consent is granted, then executes them via a centralized dependency-ordered scheduler.
 * **Google Consent Mode v2**: Emits default consent signals early in `<head>` (`ad_storage`, `ad_user_data`, `ad_personalization`, `analytics_storage`, `functionality_storage`, `personalization_storage`, `security_storage`) and dynamically pushes updates via `gtag('consent', 'update', ...)` and `dataLayer`.
 * **WP Consent API Compatibility**: Automatically registers with the official WP Consent API plugin and synchronizes consent states in real time.
-* **Consent Audit Log**: Stores anonymized, privacy-minimized, idempotent consent records (salted SHA-256 IP hash, consent UUID, unique event ID, validated policy version, categories, action, query-stripped page URL, timestamp) in a dedicated database table with admin filtering, keyset-paginated CSV export, legacy URL sanitization, and automatic retention cleanup.
+* **Consent Audit Log**: Stores anonymized, privacy-minimized, idempotent consent records (salted SHA-256 IP hash, consent UUID, required unique event ID with conflict detection, validated policy version, categories, action, query-stripped page URL, event occurrence time, and server receipt time) in a dedicated database table with admin filtering, keyset-paginated CSV export, legacy URL sanitization, and automatic retention cleanup.
 * **Customizable UI & Shortcodes**: Configure layout position, colors, copy, privacy policy link, persistent floating Cookie Settings reopen button (enabled by default), and embed `[consent_guard_settings]`, `[consent_guard_do_not_sell]`, or `[consent_guard_status]` anywhere on your site.
 
 == Installation ==
 
-1. Upload `consent-guard-v1.0.8.zip` (which extracts into the stable `consent-guard/` plugin directory) via **Plugins > Add New > Upload Plugin** in your WordPress admin dashboard, or extract the `consent-guard` folder into `/wp-content/plugins/`.
+1. Upload `consent-guard-v1.0.9.zip` (which extracts into the stable `consent-guard/` plugin directory) via **Plugins > Add New > Upload Plugin** in your WordPress admin dashboard, or extract the `consent-guard` folder into `/wp-content/plugins/`.
 2. Activate **ConsentGuard** through the **Plugins** menu.
 3. Navigate to **ConsentGuard** in the WordPress admin sidebar to customize your banner, script blocking rules, and integrations.
 
@@ -44,15 +44,20 @@ Source & Issue Tracker: https://github.com/Mayank-Mittal123/Consent-Plugin
 
 Add `type="text/plain"` and `data-consent-category="analytics"` (or `preferences` / `marketing`) to any `<script>` tag. ConsentGuard will automatically execute it as soon as the visitor consents to that category — including elements added dynamically to the DOM after page load. For programmatic dynamic scripts, use `window.ConsentGuard.loadScript('analytics', 'https://...')` or `window.ConsentGuard.onConsent('marketing', callback)`.
 
-= What are the script-blocking coverage boundaries? =
+= What are the script-blocking coverage and withdrawal boundaries? =
 
-ConsentGuard's prior blocker gates WordPress-enqueued scripts, server-rendered `<script>` and `<iframe>` tags (both `src` and `srcdoc`), HTML fragments, and dynamically inserted elements carrying `data-consent-category` or registered via `window.ConsentGuard.loadScript()`. Third-party scripts dynamically injected at runtime by external tag managers (such as Google Tag Manager containers), standalone tracking `<img>` pixels, or unconfigured third-party domains should be governed via Google Consent Mode v2 triggers inside GTM or by adding custom rules in **ConsentGuard > Script Blocking**. On withdrawal, ConsentGuard invokes provider-specific revocation hooks (GA4 `ga-disable-*`, Meta `fbq('consent', 'revoke')`, Clarity `clarity('consent', false)`, TikTok `ttq.revokeConsent()`), clears known first-party tracker cookies and storage keys, synchronizes across open tabs, dispatches `consentGuardRevoked`, and reloads the page by default (`reload_on_revoke`).
+ConsentGuard's prior blocker gates WordPress-enqueued scripts, server-rendered `<script>` and `<iframe>` tags (both `src` and `srcdoc`), HTML fragments, and dynamically inserted elements carrying `data-consent-category` or registered via `window.ConsentGuard.loadScript()`. Arbitrary unmarked scripts injected at runtime by third-party code, standalone tracking `<img>` pixels, direct fetch/beacon calls, or server-side trackers cannot be universally intercepted by client-side DOM observation alone and should be governed via Google Consent Mode v2 triggers inside GTM or registered through `ConsentGuard.loadScript()` / `ConsentGuard.onConsent()`. On withdrawal, ConsentGuard invokes provider-specific revocation hooks (GA4 `ga-disable-*`, Meta `fbq('consent', 'revoke')`, Clarity `clarity('consent', false)`, TikTok `ttq.revokeConsent()` — and restores them on re-grant), clears accessible first-party tracker cookies and storage keys, synchronizes across open tabs, and reloads the page by default (`reload_on_revoke`). Note that already-in-flight network requests, already-running third-party JS timers, and `HttpOnly`/third-party cookies cannot be universally halted without a page reload.
 
 = Does ConsentGuard store raw visitor IP addresses or URL query parameters? =
 
 No. Before saving any record to the consent audit log, ConsentGuard hashes the visitor IP with a site-specific cryptographic salt (`SHA-256`) and strips query strings, fragments, and credentials from recorded page URLs so personal data or tokens in URLs are never retained.
 
 == Changelog ==
+
+= 1.0.9 =
+* Consent & script-loader blockers fixed: hardened `ConsentGuard.loadScript()` with a strict safe-attribute allowlist so callers cannot bypass consent gating or overwrite `type`, `src`, or `data-consent-*` attributes (preserving `type="module"` safely via `data-consent-original-type`); fixed Google Consent Mode remaining `granted` after cookie clearing/invalidation by forcing an explicit GCM `update` on reset; retained in-flight external script dependencies across rapid withdrawal/re-grant toggles so dependent inline scripts never execute before their dependency settles.
+* HTML parser & provider lifecycle fixes: aligned `<?` handling with HTML5 bogus comment state (terminating at the next `>`) so malformed processing instructions cannot bypass trailing scripts; tracked and restored plugin-set GA4 `ga-disable-*`, Clarity, Meta `fbq`, and TikTok `ttq` revocation flags on re-grant when `reload_on_revoke` is disabled.
+* Audit integrity, storage & upgrade hardening: enforced canonical content comparison on `event_id` reuse (returning HTTP 409 Conflict on mismatched payloads while keeping identical retries idempotent); made `event_id` required in the REST `/log` contract; added validated `occurred_at` occurrence timestamp alongside server `created_at` receipt time (and `idx_consent_occurred` index + CSV columns); minimized cross-tab `localStorage` signaling to a site-namespaced, non-identifying signal removed immediately after dispatch; added bounded scheduled and opportunistic cleanup plus uninstall removal for `cg_rlb_*` SQL rate-limit bucket options; fixed false-positive `@` path warnings in historical URL counting by comparing against `sanitize_audit_url()`; preserved pre-upgrade `consent_version` in `consent_guard_known_versions` during schema upgrade and before version updates.
 
 = 1.0.8 =
 * Script engine & HTML tokenizer hardening: centralized the frontend ordered script execution scheduler to track in-flight external dependencies and eliminate queue race conditions on rescans, dynamic DOM insertions, preference saves, and mid-load withdrawals; parsed all ordinary opening tags in the HTML tokenizer so literal script-like markup inside quoted attributes is never modified; decoded HTML character references (`html_entity_decode`) on attribute values before rule matching so encoded tracking URLs cannot bypass rules; enabled blocking on HTML fragments without requiring `<html>` while excluding JSON/XML/non-HTML responses; aligned closing-tag matching with tolerant HTML5 browser parsing (`</script ...>`).

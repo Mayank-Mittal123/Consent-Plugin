@@ -290,15 +290,15 @@ class Consent_Guard_Script_Blocker {
 				continue;
 			}
 
-			// 3. Processing instruction / XML declaration: <? ... ? >
+			// 3. Processing instruction / HTML5 bogus comment (`<? ... >`): terminates at the next `>` per HTML5 spec.
 			if ( $lt + 1 < $len && '?' === $html[ $lt + 1 ] ) {
-				$end_pi = strpos( $html, '?>', $lt + 2 );
+				$end_pi = strpos( $html, '>', $lt + 2 );
 				if ( false === $end_pi ) {
 					$output .= substr( $html, $lt );
 					break;
 				}
-				$output .= substr( $html, $lt, ( $end_pi + 2 ) - $lt );
-				$pos     = $end_pi + 2;
+				$output .= substr( $html, $lt, ( $end_pi + 1 ) - $lt );
+				$pos     = $end_pi + 1;
 				continue;
 			}
 

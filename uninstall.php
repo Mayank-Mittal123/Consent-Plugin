@@ -30,6 +30,9 @@ function consent_guard_uninstall_single_site() {
 		delete_option( 'consent_guard_db_version' );
 		delete_option( 'consent_guard_salt' );
 		delete_option( 'consent_guard_known_versions' );
+		delete_option( 'cg_rl_gc_last' );
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE 'cg\_rlb\_%'" );
 		wp_clear_scheduled_hook( 'consent_guard_purge_old_logs' );
 	}
 }

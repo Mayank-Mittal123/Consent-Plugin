@@ -274,16 +274,25 @@ class Consent_Guard_REST_API {
 
 			// Atomic row-level SQL increment (works on MySQL/MariaDB and SQLite).
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-			$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = option_value + 1 WHERE option_name = %s", $option_name ) );
+			$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = option_value + 1 WHERE option_name = %s", $option_name ) );
+			if ( false === $updated ) {
+				return true;
+			}
 
 			// Read current count directly from DB to avoid stale in-memory option cache.
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 			$current = (int) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $option_name ) );
 
-			// Opportunistically clean up the previous window bucket for this key.
-			$prev_option = 'cg_rlb_' . substr( preg_replace( '/[^a-zA-Z0-9_]/', '', $key ), 0, 32 ) . '_' . ( $window_id - 1 );
+			// Opportunistically clean up the previous window bucket and periodically sweep abandoned buckets.
 			if ( 1 === $current ) {
+				$prev_option = 'cg_rlb_' . substr( preg_replace( '/[^a-zA-Z0-9_]/', '', $key ), 0, 32 ) . '_' . ( $window_id - 1 );
 				delete_option( $prev_option );
+
+				$last_gc = (int) get_option( 'cg_rl_gc_last', 0 );
+				if ( ( time() - $last_gc ) >= 300 ) {
+					update_option( 'cg_rl_gc_last', time(), false );
+					Consent_Guard_Database::cleanup_stale_rate_limit_buckets( $window_seconds, 200 );
+				}
 			}
 
 			return $current <= $limit;
@@ -419,13 +428,25 @@ class Consent_Guard_REST_API {
 			return new WP_Error( 'consent_guard_invalid_consent_id', __( 'Invalid consent_id parameter.', 'consent-guard' ), array( 'status' => 400 ) );
 		}
 
-		// Validate optional event_id for retry idempotency.
-		$event_id = '';
-		if ( array_key_exists( 'event_id', $payload ) && null !== $payload['event_id'] && '' !== $payload['event_id'] ) {
-			if ( ! is_string( $payload['event_id'] ) || ! preg_match( '/^[a-zA-Z0-9_-]{8,64}$/', $payload['event_id'] ) ) {
-				return new WP_Error( 'consent_guard_invalid_event_id', __( 'Invalid event_id parameter.', 'consent-guard' ), array( 'status' => 400 ) );
+		// Require unique event_id for idempotent retry handling.
+		$event_id = $payload['event_id'] ?? null;
+		if ( ! is_string( $event_id ) || ! preg_match( '/^[a-zA-Z0-9_-]{8,64}$/', $event_id ) ) {
+			return new WP_Error( 'consent_guard_missing_event_id', __( 'A valid event_id parameter is required.', 'consent-guard' ), array( 'status' => 400 ) );
+		}
+
+		// Validate optional occurred_at Unix timestamp (seconds); defaults to current server time.
+		$occurred_at = time();
+		if ( array_key_exists( 'occurred_at', $payload ) && null !== $payload['occurred_at'] ) {
+			if ( ! is_int( $payload['occurred_at'] ) || $payload['occurred_at'] <= 0 ) {
+				return new WP_Error( 'consent_guard_invalid_occurred_at', __( 'Invalid occurred_at timestamp.', 'consent-guard' ), array( 'status' => 400 ) );
 			}
-			$event_id = $payload['event_id'];
+			$now         = time();
+			$expiry_days = max( 1, absint( Consent_Guard_Settings::get( 'cookie_expiry_days', 180 ) ) );
+			$max_age     = $expiry_days * DAY_IN_SECONDS;
+			if ( $payload['occurred_at'] > ( $now + 300 ) || ( $now - $payload['occurred_at'] ) > $max_age ) {
+				return new WP_Error( 'consent_guard_invalid_occurred_at', __( 'The occurred_at timestamp is outside the permitted window.', 'consent-guard' ), array( 'status' => 400 ) );
+			}
+			$occurred_at = $payload['occurred_at'];
 		}
 
 		// Validate action.
@@ -492,8 +513,17 @@ class Consent_Guard_REST_API {
 				'action'          => $action,
 				'categories'      => $normalized,
 				'page_url'        => $page_url,
+				'occurred_at'     => $occurred_at,
 			)
 		);
+
+		if ( ! empty( $result['conflict'] ) ) {
+			return new WP_Error(
+				'consent_guard_event_id_conflict',
+				__( 'This event_id was already used with different consent event content.', 'consent-guard' ),
+				array( 'status' => 409 )
+			);
+		}
 
 		if ( empty( $result['id'] ) ) {
 			return new WP_Error(

@@ -66,6 +66,7 @@ class Consent_Guard {
 		add_action( 'init', array( $this, 'load_textdomain' ), 1 );
 		add_action( 'init', array( $this, 'init_modules' ), 5 );
 		add_action( 'consent_guard_purge_old_logs', array( 'Consent_Guard_Database', 'purge_old_logs' ) );
+		add_action( 'consent_guard_purge_old_logs', array( 'Consent_Guard_Database', 'cleanup_stale_rate_limit_buckets' ) );
 
 		// Declare WP Consent API registration early without triggering early textdomain loading.
 		add_filter( 'wp_consent_api_registered_' . CONSENT_GUARD_BASENAME, array( $this, 'filter_wp_consent_api_registered' ) );

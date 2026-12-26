@@ -31,8 +31,16 @@
 
 	// Centralized ordered script execution scheduler state.
 	var orderedQueue = [];
-	var activeExternalJob = null;
+	var pendingExternalJobs = [];
 	var schedulerRunning = false;
+
+	// Track provider disable/revocation flags created by ConsentGuard so re-grant restores them.
+	var pluginDisabledGaIds = [];
+	var pluginRevokedProviders = {
+		clarity: false,
+		fbq: false,
+		ttq: false
+	};
 
 	var sessionGrantedCategories = {};
 	var lastFocusedElement = null;
@@ -42,6 +50,10 @@
 	var syncChannel = null;
 	var tabInstanceId = generateRandomId('tab');
 	var consentCallbacks = [];
+
+	function getSyncStorageKey() {
+		return 'cg_sync_' + (cfg.cookieName || 'consent_guard_consent') + '_' + getCookiePath();
+	}
 
 	function hasOwn(obj, key) {
 		return !!obj && Object.prototype.hasOwnProperty.call(obj, key);
@@ -289,6 +301,60 @@
 		}
 	}
 
+	function disableGaId(id) {
+		if (!id) {
+			return;
+		}
+		window['ga-disable-' + id] = true;
+		if (pluginDisabledGaIds.indexOf(id) === -1) {
+			pluginDisabledGaIds.push(id);
+		}
+	}
+
+	function restoreGrantedTrackers(categories) {
+		if (categories.analytics) {
+			for (var i = 0; i < pluginDisabledGaIds.length; i++) {
+				window['ga-disable-' + pluginDisabledGaIds[i]] = false;
+			}
+			pluginDisabledGaIds = [];
+
+			if (pluginRevokedProviders.clarity) {
+				pluginRevokedProviders.clarity = false;
+				try {
+					if (typeof window.clarity === 'function') {
+						window.clarity('consent', true);
+					}
+				} catch (e) {
+					// Ignore provider error.
+				}
+			}
+		}
+
+		if (categories.marketing) {
+			if (pluginRevokedProviders.fbq) {
+				pluginRevokedProviders.fbq = false;
+				try {
+					if (typeof window.fbq === 'function') {
+						window.fbq('consent', 'grant');
+					}
+				} catch (e) {
+					// Ignore provider error.
+				}
+			}
+
+			if (pluginRevokedProviders.ttq) {
+				pluginRevokedProviders.ttq = false;
+				try {
+					if (window.ttq && typeof window.ttq.grantConsent === 'function') {
+						window.ttq.grantConsent();
+					}
+				} catch (e) {
+					// Ignore provider error.
+				}
+			}
+		}
+	}
+
 	function cleanupRevokedTrackers(revokedCategories) {
 		if (!revokedCategories || !revokedCategories.length) {
 			return;
@@ -307,14 +373,14 @@
 				if (window.google_tag_data && window.google_tag_data.tidr && window.google_tag_data.tidr.destination) {
 					var ids = Object.keys(window.google_tag_data.tidr.destination);
 					for (var k = 0; k < ids.length; k++) {
-						window['ga-disable-' + ids[k]] = true;
+						disableGaId(ids[k]);
 					}
 				}
 				if (Array.isArray(window.dataLayer)) {
 					for (var dl = 0; dl < window.dataLayer.length; dl++) {
 						var entry = window.dataLayer[dl];
 						if (entry && entry[0] === 'config' && typeof entry[1] === 'string' && /^(G|GT|UA|AW)-/i.test(entry[1])) {
-							window['ga-disable-' + entry[1]] = true;
+							disableGaId(entry[1]);
 						}
 					}
 				}
@@ -326,6 +392,7 @@
 			try {
 				if (typeof window.clarity === 'function') {
 					window.clarity('consent', false);
+					pluginRevokedProviders.clarity = true;
 				}
 			} catch (e) {
 				// Ignore provider error.
@@ -340,6 +407,7 @@
 			try {
 				if (typeof window.fbq === 'function') {
 					window.fbq('consent', 'revoke');
+					pluginRevokedProviders.fbq = true;
 				}
 			} catch (e) {
 				// Ignore provider error.
@@ -349,6 +417,7 @@
 			try {
 				if (window.ttq && typeof window.ttq.revokeConsent === 'function') {
 					window.ttq.revokeConsent();
+					pluginRevokedProviders.ttq = true;
 				}
 			} catch (e) {
 				// Ignore provider error.
@@ -505,9 +574,9 @@
 	}
 
 	/**
-	 * Prune revoked items from the centralized queue and cancel any in-flight
-	 * external script whose category was revoked, while preserving in-flight
-	 * dependencies for categories that remain consented.
+	 * Prune revoked items from the centralized queue while keeping in-flight
+	 * external dependencies tracked until their browser load/error outcome
+	 * settles, so rapid withdraw + re-grant never runs dependent scripts early.
 	 */
 	function pruneRevokedQueueItems(categories) {
 		var kept = [];
@@ -522,24 +591,21 @@
 		}
 		orderedQueue = kept;
 
-		if (activeExternalJob && !hasCategoryConsent(categories, activeExternalJob.category)) {
-			activeExternalJob.cancelled = true;
-			if (activeExternalJob.scriptEl && typeof activeExternalJob.scriptEl.removeEventListener === 'function') {
-				activeExternalJob.scriptEl.removeEventListener('load', activeExternalJob.onDone);
-				activeExternalJob.scriptEl.removeEventListener('error', activeExternalJob.onDone);
+		for (var j = 0; j < pendingExternalJobs.length; j++) {
+			var job = pendingExternalJobs[j];
+			if (!hasCategoryConsent(categories, job.category)) {
+				job.revoked = true;
 			}
-			activeExternalJob = null;
-			schedulerRunning = false;
 		}
 	}
 
 	/**
 	 * Centralized FIFO queue drainer. Never runs two concurrent ordered queues
-	 * and strictly waits for any in-flight external script before executing
-	 * subsequent queued scripts.
+	 * and strictly waits for any in-flight external dependency (even across rapid
+	 * withdrawal/re-grant toggles) before executing subsequent queued scripts.
 	 */
 	function drainOrderedQueue() {
-		if (schedulerRunning || activeExternalJob) {
+		if (schedulerRunning || pendingExternalJobs.length > 0) {
 			return;
 		}
 		schedulerRunning = true;
@@ -564,21 +630,24 @@
 				var job = {
 					category: cat,
 					scriptEl: liveScript,
-					cancelled: false,
+					revoked: false,
 					done: false,
 					onDone: null
 				};
 				job.onDone = function () {
-					if (job.done || job.cancelled || activeExternalJob !== job) {
+					if (job.done) {
 						return;
 					}
 					job.done = true;
-					activeExternalJob = null;
+					var idx = pendingExternalJobs.indexOf(job);
+					if (idx !== -1) {
+						pendingExternalJobs.splice(idx, 1);
+					}
 					schedulerRunning = false;
 					drainOrderedQueue();
 				};
 
-				activeExternalJob = job;
+				pendingExternalJobs.push(job);
 				liveScript.async = false;
 				liveScript.addEventListener('load', job.onDone);
 				liveScript.addEventListener('error', job.onDone);
@@ -758,6 +827,7 @@
 			consent_version: payload.version,
 			action: payload.action,
 			categories: payload.categories,
+			occurred_at: payload.timestamp || Math.floor(Date.now() / 1000),
 			page_url: getSanitizedPageUrl()
 		};
 		var body = JSON.stringify(reqBody);
@@ -803,16 +873,26 @@
 		return attempt(1);
 	}
 
-	function broadcastConsentSync(cookiePayload) {
-		var message = {
+	function clearSyncStorageSignal() {
+		try {
+			if (window.localStorage) {
+				window.localStorage.removeItem(getSyncStorageKey());
+			}
+		} catch (e) {
+			// Ignore storage errors.
+		}
+	}
+
+	function broadcastConsentSync() {
+		// Send only a minimal non-identifying change signal; receivers re-read the shared cookie.
+		var signal = {
 			source: tabInstanceId,
-			timestamp: Date.now(),
-			payload: cookiePayload
+			seq: Date.now()
 		};
 
 		if (syncChannel) {
 			try {
-				syncChannel.postMessage(message);
+				syncChannel.postMessage(signal);
 			} catch (e) {
 				// Ignore channel errors.
 			}
@@ -820,7 +900,9 @@
 
 		try {
 			if (window.localStorage) {
-				window.localStorage.setItem(SYNC_STORAGE_KEY, JSON.stringify(message));
+				var storageKey = getSyncStorageKey();
+				window.localStorage.setItem(storageKey, JSON.stringify(signal));
+				window.localStorage.removeItem(storageKey);
 			}
 		} catch (e) {
 			// Ignore storage quota/private mode errors.
@@ -846,7 +928,7 @@
 		}
 	}
 
-	function applyConsent(categories, isUserAction) {
+	function applyConsent(categories, isUserAction, forceGcmSync) {
 		state.categories = normalizeCategories(categories);
 
 		for (var i = 0; i < CATEGORIES.length; i++) {
@@ -856,7 +938,9 @@
 			}
 		}
 
-		if (isUserAction || state.hasExplicitConsent) {
+		restoreGrantedTrackers(state.categories);
+
+		if (isUserAction || state.hasExplicitConsent || forceGcmSync) {
 			syncGoogleConsentMode(state.categories, isUserAction);
 		}
 		syncWpConsentApi(state.categories);
@@ -903,8 +987,8 @@
 		};
 
 		writeCookie(cfg.cookieName || 'consent_guard_consent', cookiePayload, cfg.cookieExpiryDays || 180);
-		broadcastConsentSync(cookiePayload);
-		applyConsent(normalized, !options.silent);
+		broadcastConsentSync();
+		applyConsent(normalized, !options.silent, false);
 
 		if (revokedCategories.length > 0) {
 			cleanupRevokedTrackers(revokedCategories);
@@ -977,7 +1061,7 @@
 			state.action = saved.action;
 			state.hasExplicitConsent = true;
 
-			applyConsent(saved.categories, false);
+			applyConsent(saved.categories, false, true);
 			hideBanner();
 
 			if (revoked.length > 0) {
@@ -987,13 +1071,15 @@
 				}
 			}
 		} else if (state.hasExplicitConsent) {
-			// Cookie was cleared or invalidated in another tab: revert to safe defaults.
+			// Cookie was cleared, invalidated, or expired in another tab: revert to safe defaults
+			// and force an explicit Google Consent Mode + WP Consent API update.
 			var defaults = normalizeCategories(cfg.defaults || {});
 			var revokedAll = getRevokedCategories(defaults);
 			state.hasExplicitConsent = false;
 			state.timestamp = 0;
 			state.action = '';
-			applyConsent(defaults, false);
+			clearSyncStorageSignal();
+			applyConsent(defaults, false, true);
 			showBanner();
 
 			if (revokedAll.length > 0) {
@@ -1021,7 +1107,7 @@
 		}
 
 		window.addEventListener('storage', function (e) {
-			if (!e || e.key === SYNC_STORAGE_KEY) {
+			if (!e || e.key === getSyncStorageKey()) {
 				syncFromSharedCookie();
 			}
 		});
@@ -1472,19 +1558,61 @@
 			}
 		},
 		loadScript: function (category, src, attrs) {
-			if (!isValidCategory(category) || typeof src !== 'string' || !src) {
+			if (!isValidCategory(category) || typeof src !== 'string' || !src.trim()) {
 				return null;
 			}
 			var el = document.createElement('script');
-			el.setAttribute('type', 'text/plain');
-			el.setAttribute('data-consent-category', category);
-			el.setAttribute('data-consent-src', src);
-			if (attrs && typeof attrs === 'object') {
+			var safeAttrs = {
+				id: true,
+				'class': true,
+				nonce: true,
+				integrity: true,
+				crossorigin: true,
+				referrerpolicy: true,
+				nomodule: true,
+				charset: true
+			};
+
+			if (attrs && typeof attrs === 'object' && !Array.isArray(attrs)) {
 				var keys = Object.keys(attrs);
 				for (var i = 0; i < keys.length; i++) {
-					el.setAttribute(keys[i], String(attrs[keys[i]]));
+					var rawKey = keys[i];
+					var lowerKey = String(rawKey).toLowerCase();
+					var val = attrs[rawKey];
+
+					if (lowerKey === 'type') {
+						if (typeof val === 'string' && val.trim().toLowerCase() === 'module') {
+							el.setAttribute('data-consent-original-type', 'module');
+						}
+						continue;
+					}
+					if (lowerKey === 'async') {
+						if (val !== false && val !== 'false') {
+							el.setAttribute('data-consent-async', 'true');
+						}
+						continue;
+					}
+					if (lowerKey === 'defer') {
+						if (val !== false && val !== 'false') {
+							el.setAttribute('data-consent-defer', 'true');
+						}
+						continue;
+					}
+					// Never allow caller to overwrite src or internal consent metadata.
+					if (lowerKey === 'src' || lowerKey.indexOf('data-consent-') === 0 || lowerKey.indexOf('data-cg-') === 0) {
+						continue;
+					}
+					if (hasOwn(safeAttrs, lowerKey) || (lowerKey.indexOf('data-') === 0 && /^[a-z0-9_-]+$/.test(lowerKey))) {
+						el.setAttribute(lowerKey, val === true ? '' : String(val));
+					}
 				}
 			}
+
+			// Always enforce consent gate attributes last.
+			el.setAttribute('type', 'text/plain');
+			el.setAttribute('data-consent-category', category);
+			el.setAttribute('data-consent-src', src.trim());
+
 			var target = document.head || document.body || document.documentElement;
 			if (target) {
 				target.appendChild(el);
