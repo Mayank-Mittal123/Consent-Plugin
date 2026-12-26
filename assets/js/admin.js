@@ -121,7 +121,8 @@
 			var $typeSelect = $('<select>', { name: prefix + '[match_type]', css: { width: '100%' } }).append(
 				$('<option>', { value: 'src_or_inline', text: i18n.typeSrcOrInline || 'Script URL / Inline' }),
 				$('<option>', { value: 'handle', text: i18n.typeHandle || 'WP Script Handle' }),
-				$('<option>', { value: 'iframe', text: i18n.typeIframe || 'Iframe Embed URL' })
+				$('<option>', { value: 'iframe', text: i18n.typeIframe || 'Iframe Embed URL' }),
+				$('<option>', { value: 'pixel', text: i18n.typePixel || 'Image Tracking Pixel' })
 			);
 			var $tdType = $('<td>').append($typeSelect);
 

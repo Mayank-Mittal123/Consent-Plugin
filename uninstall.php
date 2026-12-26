@@ -30,6 +30,7 @@ function consent_guard_uninstall_single_site() {
 		delete_option( 'consent_guard_db_version' );
 		delete_option( 'consent_guard_salt' );
 		delete_option( 'consent_guard_known_versions' );
+		delete_option( 'consent_guard_merged_default_rules' );
 		delete_option( 'cg_rl_gc_last' );
 		delete_option( 'cg_rl_gc_cursor' );
 		delete_option( 'consent_guard_schema_failed' );

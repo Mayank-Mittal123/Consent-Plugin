@@ -3,7 +3,7 @@
  * Plugin Name:       ConsentGuard — GDPR & CCPA Cookie Consent
  * Plugin URI:        https://github.com/Mayank-Mittal123/Consent-Plugin
  * Description:       GDPR & CCPA cookie consent management tools with granular categories, prior script blocking, Google Consent Mode v2, WP Consent API compatibility, and a pseudonymized consent audit log.
- * Version:           1.1.3
+ * Version:           1.1.4
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * Author:            Mayank Mittal
@@ -20,12 +20,12 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'CONSENT_GUARD_VERSION', '1.1.3' );
+define( 'CONSENT_GUARD_VERSION', '1.1.4' );
 define( 'CONSENT_GUARD_FILE', __FILE__ );
 define( 'CONSENT_GUARD_PATH', plugin_dir_path( __FILE__ ) );
 define( 'CONSENT_GUARD_URL', plugin_dir_url( __FILE__ ) );
 define( 'CONSENT_GUARD_BASENAME', plugin_basename( __FILE__ ) );
-define( 'CONSENT_GUARD_DB_VERSION', '1.1.3' );
+define( 'CONSENT_GUARD_DB_VERSION', '1.1.4' );
 
 require_once CONSENT_GUARD_PATH . 'includes/class-settings.php';
 require_once CONSENT_GUARD_PATH . 'includes/class-database.php';

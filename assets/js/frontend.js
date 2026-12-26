@@ -1006,6 +1006,30 @@
 		}
 	}
 
+	function syncPixelsAndLinks(categories) {
+		var imgs = document.querySelectorAll('img[data-consent-category][data-consent-src]');
+		for (var i = 0; i < imgs.length; i++) {
+			var img = imgs[i];
+			var cat = img.getAttribute('data-consent-category');
+			var src = img.getAttribute('data-consent-src');
+			if (hasCategoryConsent(categories, cat) && src && img.getAttribute('src') !== src) {
+				img.setAttribute('src', src);
+			}
+		}
+
+		var links = document.querySelectorAll('link[data-consent-category][data-consent-href][data-consent-rel]');
+		for (var j = 0; j < links.length; j++) {
+			var link = links[j];
+			var lCat = link.getAttribute('data-consent-category');
+			var href = link.getAttribute('data-consent-href');
+			var rel = link.getAttribute('data-consent-rel');
+			if (hasCategoryConsent(categories, lCat) && href && rel && !link.getAttribute('href')) {
+				link.setAttribute('rel', rel);
+				link.setAttribute('href', href);
+			}
+		}
+	}
+
 	function runConsentCallbacks() {
 		for (var i = 0; i < consentCallbacks.length; i++) {
 			var entry = consentCallbacks[i];
@@ -1176,6 +1200,7 @@
 		syncWpConsentApi(state.categories);
 		enqueueBlockedScripts(state.categories);
 		syncIframes(state.categories);
+		syncPixelsAndLinks(state.categories);
 		runConsentCallbacks();
 		syncModalCheckboxes();
 		renderStatusWidgets();
@@ -1612,6 +1637,7 @@
 					rescanScheduled = false;
 					enqueueBlockedScripts(state.categories);
 					syncIframes(state.categories);
+					syncPixelsAndLinks(state.categories);
 				}, 0);
 			}
 		});
@@ -1769,6 +1795,7 @@
 		rescan: function () {
 			enqueueBlockedScripts(state.categories);
 			syncIframes(state.categories);
+			syncPixelsAndLinks(state.categories);
 		},
 		onConsent: function (category, callback) {
 			if (!isValidCategory(category) || typeof callback !== 'function') {

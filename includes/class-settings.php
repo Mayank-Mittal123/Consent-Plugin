@@ -103,7 +103,7 @@ class Consent_Guard_Settings {
 				'name'       => 'Google Tag Manager (GTM)',
 				'pattern'    => 'googletagmanager.com/gtm.js',
 				'match_type' => 'src_or_inline',
-				'category'   => 'analytics',
+				'category'   => 'marketing',
 				'enabled'    => true,
 			),
 			array(
@@ -111,7 +111,7 @@ class Consent_Guard_Settings {
 				'name'       => 'Google Tag Manager (Noscript Iframe)',
 				'pattern'    => 'googletagmanager.com/ns.html',
 				'match_type' => 'iframe',
-				'category'   => 'analytics',
+				'category'   => 'marketing',
 				'enabled'    => true,
 			),
 			array(
@@ -170,7 +170,68 @@ class Consent_Guard_Settings {
 				'category'   => 'marketing',
 				'enabled'    => true,
 			),
+			array(
+				'id'         => 'tracking-pixels',
+				'name'       => 'Tracking Pixels (Meta / LinkedIn / Bing)',
+				'pattern'    => 'facebook.com/tr, px.ads.linkedin.com, bat.bing.com/action',
+				'match_type' => 'pixel',
+				'category'   => 'marketing',
+				'enabled'    => true,
+			),
 		);
+	}
+
+	/**
+	 * Non-destructively merge newly introduced default script rules into existing
+	 * saved settings once per rule ID, without overwriting custom or modified rules.
+	 *
+	 * @param string[] $rule_ids Default rule IDs to merge if missing.
+	 * @return int Number of rules added.
+	 */
+	public static function merge_missing_default_rules( array $rule_ids ) {
+		$saved = get_option( self::OPTION_NAME, false );
+		if ( ! is_array( $saved ) || ! isset( $saved['script_rules'] ) || ! is_array( $saved['script_rules'] ) ) {
+			return 0;
+		}
+
+		$already_merged = get_option( 'consent_guard_merged_default_rules', array() );
+		if ( ! is_array( $already_merged ) ) {
+			$already_merged = array();
+		}
+
+		$existing_ids = array();
+		foreach ( $saved['script_rules'] as $r ) {
+			if ( is_array( $r ) && ! empty( $r['id'] ) ) {
+				$existing_ids[ (string) $r['id'] ] = true;
+			}
+		}
+
+		$defaults_by_id = array();
+		foreach ( self::get_default_script_rules() as $def_rule ) {
+			$defaults_by_id[ (string) $def_rule['id'] ] = $def_rule;
+		}
+
+		$added = 0;
+		foreach ( $rule_ids as $rid ) {
+			$rid = (string) $rid;
+			if ( in_array( $rid, $already_merged, true ) ) {
+				continue;
+			}
+			if ( ! isset( $existing_ids[ $rid ] ) && isset( $defaults_by_id[ $rid ] ) ) {
+				$saved['script_rules'][] = $defaults_by_id[ $rid ];
+				$existing_ids[ $rid ]    = true;
+				++$added;
+			}
+			$already_merged[] = $rid;
+		}
+
+		if ( $added > 0 ) {
+			update_option( self::OPTION_NAME, $saved );
+			self::clear_cache();
+		}
+		update_option( 'consent_guard_merged_default_rules', array_values( array_unique( $already_merged ) ), false );
+
+		return $added;
 	}
 
 	/**
@@ -240,6 +301,7 @@ class Consent_Guard_Settings {
 			'audit_log_enabled'        => true,
 			'audit_log_retention_days' => 365,
 			'trusted_proxy_header'     => '',
+			'trusted_proxy_ips'        => '',
 		);
 	}
 
@@ -701,7 +763,7 @@ class Consent_Guard_Settings {
 			$sanitized_rules = array();
 
 			if ( ! empty( $input['script_rules'] ) && is_array( $input['script_rules'] ) ) {
-				$allowed_types      = array( 'src_or_inline', 'handle', 'iframe' );
+				$allowed_types      = array( 'src_or_inline', 'handle', 'iframe', 'pixel' );
 				$allowed_categories = array( 'preferences', 'analytics', 'marketing' );
 				$seen_ids           = array();
 
@@ -777,9 +839,34 @@ class Consent_Guard_Settings {
 		}
 
 		if ( $is_tab_form || array_key_exists( 'trusted_proxy_header', $input ) ) {
-			$allowed_headers                = array( '', 'HTTP_CF_CONNECTING_IP', 'HTTP_X_FORWARDED_FOR', 'HTTP_X_REAL_IP' );
-			$raw_header                     = isset( $input['trusted_proxy_header'] ) && is_scalar( $input['trusted_proxy_header'] ) ? strtoupper( trim( (string) $input['trusted_proxy_header'] ) ) : '';
+			$allowed_headers                 = array( '', 'HTTP_CF_CONNECTING_IP', 'HTTP_X_FORWARDED_FOR', 'HTTP_X_REAL_IP' );
+			$raw_header                      = isset( $input['trusted_proxy_header'] ) && is_scalar( $input['trusted_proxy_header'] ) ? strtoupper( trim( (string) $input['trusted_proxy_header'] ) ) : '';
 			$current['trusted_proxy_header'] = in_array( $raw_header, $allowed_headers, true ) ? $raw_header : '';
+		}
+
+		if ( $is_tab_form || array_key_exists( 'trusted_proxy_ips', $input ) ) {
+			$raw_ips     = isset( $input['trusted_proxy_ips'] ) && is_scalar( $input['trusted_proxy_ips'] ) ? (string) $input['trusted_proxy_ips'] : '';
+			$tokens      = preg_split( '/[\s,]+/', trim( $raw_ips ) );
+			$valid_cidrs = array();
+			if ( is_array( $tokens ) ) {
+				foreach ( $tokens as $tok ) {
+					$tok = trim( $tok );
+					if ( '' === $tok ) {
+						continue;
+					}
+					if ( false !== strpos( $tok, '/' ) ) {
+						list( $subnet, $prefix ) = explode( '/', $tok, 2 );
+						$is_v4                   = false !== filter_var( $subnet, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 );
+						$is_v6                   = false !== filter_var( $subnet, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6 );
+						if ( ctype_digit( $prefix ) && ( ( $is_v4 && (int) $prefix <= 32 ) || ( $is_v6 && (int) $prefix <= 128 ) ) ) {
+							$valid_cidrs[] = $subnet . '/' . (int) $prefix;
+						}
+					} elseif ( filter_var( $tok, FILTER_VALIDATE_IP ) ) {
+						$valid_cidrs[] = $tok;
+					}
+				}
+			}
+			$current['trusted_proxy_ips'] = implode( ', ', array_values( array_unique( $valid_cidrs ) ) );
 		}
 
 		return $current;

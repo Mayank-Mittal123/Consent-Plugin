@@ -83,25 +83,53 @@ class Consent_Guard_Admin {
 	}
 
 	/**
-	 * Export ConsentGuard audit records associated with an email address (via site filter).
+	 * Resolve Consent IDs associated with an email address via linked WP user meta
+	 * and the `consent_guard_privacy_lookup_consent_ids` filter.
+	 *
+	 * @param string $email_address Requester email address.
+	 * @return array{consent_ids: string[], user_id: int}
+	 */
+	private function resolve_privacy_consent_ids( $email_address ) {
+		$user_cids = array();
+		$user_id   = 0;
+
+		if ( function_exists( 'get_user_by' ) && function_exists( 'get_user_meta' ) ) {
+			$user = get_user_by( 'email', $email_address );
+			if ( $user && ! empty( $user->ID ) ) {
+				$user_id = (int) $user->ID;
+				$stored  = get_user_meta( $user_id, '_consent_guard_consent_ids', true );
+				if ( is_array( $stored ) ) {
+					$user_cids = $stored;
+				}
+			}
+		}
+
+		/**
+		 * Filter the list of ConsentGuard Consent IDs linked to a user email address.
+		 *
+		 * @param string[] $consent_ids   Matching Consent IDs (pre-populated for logged-in WP users).
+		 * @param string   $email_address Requester email address.
+		 */
+		$consent_ids = apply_filters( 'consent_guard_privacy_lookup_consent_ids', $user_cids, $email_address );
+		$consent_ids = is_array( $consent_ids ) ? array_values( array_unique( array_filter( $consent_ids, 'is_string' ) ) ) : array();
+
+		return array(
+			'consent_ids' => $consent_ids,
+			'user_id'     => $user_id,
+		);
+	}
+
+	/**
+	 * Export ConsentGuard audit records associated with an email address.
 	 *
 	 * @param string $email_address Requester email address.
 	 * @param int    $page          Pagination page.
 	 * @return array{data: array, done: bool}
 	 */
 	public function export_personal_data( $email_address, $page = 1 ) {
-		/**
-		 * Filter the list of ConsentGuard Consent IDs linked to a user email address.
-		 *
-		 * ConsentGuard does not store email addresses directly; sites that map visitor
-		 * Consent IDs to user accounts can return those IDs here to include them in
-		 * WordPress personal data exports and erasures.
-		 *
-		 * @param string[] $consent_ids   Matching Consent IDs.
-		 * @param string   $email_address Requester email address.
-		 */
-		$consent_ids = apply_filters( 'consent_guard_privacy_lookup_consent_ids', array(), $email_address );
-		if ( ! is_array( $consent_ids ) || empty( $consent_ids ) ) {
+		$resolved    = $this->resolve_privacy_consent_ids( $email_address );
+		$consent_ids = $resolved['consent_ids'];
+		if ( empty( $consent_ids ) ) {
 			return array(
 				'data' => array(),
 				'done' => true,
@@ -167,20 +195,21 @@ class Consent_Guard_Admin {
 	}
 
 	/**
-	 * Erase ConsentGuard audit records associated with an email address (via site filter).
+	 * Erase ConsentGuard audit records associated with an email address.
 	 *
 	 * @param string $email_address Requester email address.
 	 * @param int    $page          Pagination page.
 	 * @return array{items_removed: bool, items_retained: bool, messages: string[], done: bool}
 	 */
 	public function erase_personal_data( $email_address, $page = 1 ) {
-		$consent_ids = apply_filters( 'consent_guard_privacy_lookup_consent_ids', array(), $email_address );
-		if ( ! is_array( $consent_ids ) || empty( $consent_ids ) ) {
+		$resolved    = $this->resolve_privacy_consent_ids( $email_address );
+		$consent_ids = $resolved['consent_ids'];
+		if ( empty( $consent_ids ) ) {
 			return array(
 				'items_removed'  => false,
 				'items_retained' => false,
 				'messages'       => array(
-					__( 'ConsentGuard stores pseudonymized consent records keyed by visitor Consent ID rather than email address. No email-linked records were found.', 'consent-guard' ),
+					__( 'No ConsentGuard audit records were linked to this email address.', 'consent-guard' ),
 				),
 				'done'           => true,
 			);
@@ -196,6 +225,10 @@ class Consent_Guard_Admin {
 				),
 				'done'           => true,
 			);
+		}
+
+		if ( $resolved['user_id'] > 0 && function_exists( 'delete_user_meta' ) ) {
+			delete_user_meta( $resolved['user_id'], '_consent_guard_consent_ids' );
 		}
 
 		return array(
@@ -293,6 +326,7 @@ class Consent_Guard_Admin {
 					'typeSrcOrInline'    => __( 'Script URL / Inline', 'consent-guard' ),
 					'typeHandle'         => __( 'WP Script Handle', 'consent-guard' ),
 					'typeIframe'         => __( 'Iframe Embed URL', 'consent-guard' ),
+					'typePixel'          => __( 'Image Tracking Pixel', 'consent-guard' ),
 					'catPreferences'     => __( 'Preferences', 'consent-guard' ),
 					'catAnalytics'       => __( 'Analytics', 'consent-guard' ),
 					'catMarketing'       => __( 'Marketing', 'consent-guard' ),
@@ -1016,6 +1050,7 @@ class Consent_Guard_Admin {
 									<option value="src_or_inline" <?php selected( $rule['match_type'] ?? 'src_or_inline', 'src_or_inline' ); ?>><?php esc_html_e( 'Script URL / Inline', 'consent-guard' ); ?></option>
 									<option value="handle" <?php selected( $rule['match_type'] ?? '', 'handle' ); ?>><?php esc_html_e( 'WP Script Handle', 'consent-guard' ); ?></option>
 									<option value="iframe" <?php selected( $rule['match_type'] ?? '', 'iframe' ); ?>><?php esc_html_e( 'Iframe Embed URL', 'consent-guard' ); ?></option>
+									<option value="pixel" <?php selected( $rule['match_type'] ?? '', 'pixel' ); ?>><?php esc_html_e( 'Image Tracking Pixel', 'consent-guard' ); ?></option>
 								</select>
 							</td>
 							<td>
@@ -1160,7 +1195,14 @@ class Consent_Guard_Admin {
 							<option value="HTTP_X_FORWARDED_FOR" <?php selected( $proxy_header, 'HTTP_X_FORWARDED_FOR' ); ?>><?php esc_html_e( 'Reverse Proxy / Load Balancer (X-Forwarded-For)', 'consent-guard' ); ?></option>
 							<option value="HTTP_X_REAL_IP" <?php selected( $proxy_header, 'HTTP_X_REAL_IP' ); ?>><?php esc_html_e( 'Nginx Proxy (X-Real-IP)', 'consent-guard' ); ?></option>
 						</select>
-						<p class="description"><?php esc_html_e( 'Select your CDN or reverse-proxy header only if your web server sits behind that trusted proxy, so visitors do not share the per-IP audit rate limit. Raw IPs are never stored — only salted SHA-256 hashes.', 'consent-guard' ); ?></p>
+						<p class="description"><?php esc_html_e( 'Select your CDN or reverse-proxy header only if your web server sits behind that trusted proxy, so visitors do not share the per-IP audit rate limit. X-Forwarded-For is parsed right-to-left skipping trusted proxy hops. Raw IPs are never stored — only salted SHA-256 hashes.', 'consent-guard' ); ?></p>
+					</td>
+				</tr>
+				<tr>
+					<th scope="row"><label for="cg-trusted-proxy-ips"><?php esc_html_e( 'Trusted Proxy IPs / CIDRs', 'consent-guard' ); ?></label></th>
+					<td>
+						<input type="text" id="cg-trusted-proxy-ips" class="large-text code" placeholder="10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.1" name="<?php echo esc_attr( $opt_name ); ?>[trusted_proxy_ips]" value="<?php echo esc_attr( $s['trusted_proxy_ips'] ?? '' ); ?>" />
+						<p class="description"><?php esc_html_e( 'Optional comma-separated proxy IPs or CIDR ranges. When set, proxy headers are only honored when REMOTE_ADDR belongs to this list, and matching proxy hops are skipped from right to left in X-Forwarded-For.', 'consent-guard' ); ?></p>
 					</td>
 				</tr>
 			</table>

@@ -113,6 +113,11 @@ class Consent_Guard {
 	public function init_modules() {
 		Consent_Guard_Database::maybe_upgrade();
 
+		add_action( 'wp_login', array( $this, 'on_user_login' ), 10, 2 );
+		if ( function_exists( 'is_user_logged_in' ) && is_user_logged_in() ) {
+			$this->link_logged_in_user_consent_id( get_current_user_id() );
+		}
+
 		$this->rest_api->init();
 		$this->integrations->init();
 
@@ -122,6 +127,51 @@ class Consent_Guard {
 			$this->script_blocker->init();
 			$this->frontend->init();
 		}
+	}
+
+	/**
+	 * Link visitor's consent cookie ID to their WordPress user account on login.
+	 *
+	 * @param string  $user_login Username.
+	 * @param WP_User $user       Authenticated user object.
+	 * @return void
+	 */
+	public function on_user_login( $user_login, $user ) {
+		if ( is_object( $user ) && ! empty( $user->ID ) ) {
+			$this->link_logged_in_user_consent_id( (int) $user->ID );
+		}
+	}
+
+	/**
+	 * Store the current visitor's validated Consent ID in user meta (capped at 20 IDs)
+	 * so WordPress's built-in Personal Data Export and Erasure tools can locate their
+	 * audit log entries without requiring custom site filters.
+	 *
+	 * @param int $user_id WordPress user ID.
+	 * @return void
+	 */
+	public function link_logged_in_user_consent_id( $user_id ) {
+		$user_id = (int) $user_id;
+		if ( $user_id <= 0 || ! function_exists( 'get_user_meta' ) || ! function_exists( 'update_user_meta' ) ) {
+			return;
+		}
+		$cookie = Consent_Guard_Settings::get_visitor_consent_cookie();
+		if ( ! is_array( $cookie ) || empty( $cookie['id'] ) ) {
+			return;
+		}
+		$cid      = (string) $cookie['id'];
+		$existing = get_user_meta( $user_id, '_consent_guard_consent_ids', true );
+		if ( ! is_array( $existing ) ) {
+			$existing = array();
+		}
+		if ( in_array( $cid, $existing, true ) ) {
+			return;
+		}
+		$existing[] = $cid;
+		if ( count( $existing ) > 20 ) {
+			$existing = array_slice( $existing, -20 );
+		}
+		update_user_meta( $user_id, '_consent_guard_consent_ids', array_values( $existing ) );
 	}
 
 	/**

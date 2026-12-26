@@ -239,35 +239,40 @@ class Consent_Guard_Script_Blocker {
 
 		$has_script = false !== stripos( $html, '<script' );
 		$has_iframe = false !== stripos( $html, '<iframe' );
+		$has_img    = false !== stripos( $html, '<img' );
+		$has_link   = false !== stripos( $html, '<link' );
 
-		if ( ! $has_script && ! $has_iframe ) {
+		if ( ! $has_script && ! $has_iframe && ! $has_img && ! $has_link ) {
 			return $html;
 		}
 
 		$has_iframe_rules = false;
-		if ( $has_iframe ) {
-			foreach ( $this->get_active_rules() as $rule ) {
-				if ( 'iframe' === ( $rule['match_type'] ?? '' ) ) {
-					$has_iframe_rules = true;
-					break;
-				}
+		$has_pixel_rules  = false;
+		foreach ( $this->get_active_rules() as $rule ) {
+			$mt = $rule['match_type'] ?? '';
+			if ( 'iframe' === $mt ) {
+				$has_iframe_rules = true;
+			} elseif ( 'pixel' === $mt ) {
+				$has_pixel_rules = true;
 			}
 		}
 
-		return $this->scan_html( $html, '', '', $has_iframe_rules );
+		return $this->scan_html( $html, '', '', $has_iframe && $has_iframe_rules, $has_img && $has_pixel_rules, $has_link );
 	}
 
 	/**
 	 * Linear-time HTML-aware scanner that preserves comments and non-executable
-	 * containers verbatim while rewriting matching <script> and <iframe> elements.
+	 * containers verbatim while rewriting matching <script>, <iframe>, <img>, and <link> elements.
 	 *
 	 * @param string $html             HTML string to scan.
 	 * @param string $handle           Optional WordPress script handle (for script_loader_tag).
 	 * @param string $enqueued_src     Optional WordPress enqueued src URL.
 	 * @param bool   $process_iframes  Whether to scan and block <iframe> tags.
+	 * @param bool   $process_pixels   Whether to scan and block tracking <img> pixels.
+	 * @param bool   $process_links    Whether to scan and block third-party <link> resource hints.
 	 * @return string
 	 */
-	private function scan_html( $html, $handle, $enqueued_src, $process_iframes ) {
+	private function scan_html( $html, $handle, $enqueued_src, $process_iframes, $process_pixels = false, $process_links = false ) {
 		$len    = strlen( $html );
 		$pos    = 0;
 		$output = '';
@@ -429,6 +434,34 @@ class Consent_Guard_Script_Blocker {
 
 				$output .= $this->process_iframe_element( $full_element, $open_parsed, $inner_body, $close_raw );
 				$pos     = $close_pos['end_pos'];
+				continue;
+			}
+
+			// 8. <img> tracking pixel element.
+			if ( $process_pixels && 'img' === $tag_name ) {
+				$open_parsed = $this->parse_opening_tag( $html, $lt, 3 );
+				if ( null === $open_parsed ) {
+					$output .= substr( $html, $lt );
+					break;
+				}
+				$after_open   = $open_parsed['end_pos'];
+				$full_element = substr( $html, $lt, $after_open - $lt );
+				$output      .= $this->process_img_element( $full_element, $open_parsed );
+				$pos          = $after_open;
+				continue;
+			}
+
+			// 9. <link rel="preload|prefetch|preconnect|dns-prefetch|modulepreload"> resource hint.
+			if ( $process_links && 'link' === $tag_name ) {
+				$open_parsed = $this->parse_opening_tag( $html, $lt, 4 );
+				if ( null === $open_parsed ) {
+					$output .= substr( $html, $lt );
+					break;
+				}
+				$after_open   = $open_parsed['end_pos'];
+				$full_element = substr( $html, $lt, $after_open - $lt );
+				$output      .= $this->process_link_element( $full_element, $open_parsed );
+				$pos          = $after_open;
 				continue;
 			}
 
@@ -814,77 +847,12 @@ class Consent_Guard_Script_Blocker {
 	}
 
 	/**
-	 * Strip JavaScript single-line (`//`) and multi-line (`/* ... *\/`) comments
-	 * while preserving string and template literals intact so commented-out URLs
-	 * or notes never cause false-positive script blocking.
-	 *
-	 * @param string $code Inline JavaScript source.
-	 * @return string
-	 */
-	private function strip_js_comments( $code ) {
-		if ( ! is_string( $code ) || '' === $code || ( false === strpos( $code, '//' ) && false === strpos( $code, '/*' ) ) ) {
-			return (string) $code;
-		}
-
-		$len      = strlen( $code );
-		$out      = '';
-		$i        = 0;
-		$in_quote = '';
-
-		while ( $i < $len ) {
-			$ch = $code[ $i ];
-
-			if ( '' !== $in_quote ) {
-				$out .= $ch;
-				if ( '\\' === $ch && $i + 1 < $len ) {
-					$out .= $code[ $i + 1 ];
-					$i   += 2;
-					continue;
-				}
-				if ( $ch === $in_quote ) {
-					$in_quote = '';
-				}
-				++$i;
-				continue;
-			}
-
-			if ( "'" === $ch || '"' === $ch || '`' === $ch ) {
-				$in_quote = $ch;
-				$out     .= $ch;
-				++$i;
-				continue;
-			}
-
-			if ( '/' === $ch && $i + 1 < $len ) {
-				$next = $code[ $i + 1 ];
-				if ( '/' === $next ) {
-					$i += 2;
-					while ( $i < $len && "\n" !== $code[ $i ] && "\r" !== $code[ $i ] ) {
-						++$i;
-					}
-					$out .= ' ';
-					continue;
-				}
-				if ( '*' === $next ) {
-					$end_comment = strpos( $code, '*/', $i + 2 );
-					if ( false === $end_comment ) {
-						break;
-					}
-					$i    = $end_comment + 2;
-					$out .= ' ';
-					continue;
-				}
-			}
-
-			$out .= $ch;
-			++$i;
-		}
-
-		return $out;
-	}
-
-	/**
 	 * Process a single parsed <script> element.
+	 *
+	 * Matches against the original script body (without heuristic JS comment stripping)
+	 * so regular expression literals containing `/*` or `//` can never hide a tracker.
+	 * Inline scripts that legitimately mention a tracked domain in prose/comments can
+	 * opt out explicitly with `data-consent-ignore="true"`.
 	 *
 	 * @param string $full_element Original full <script>...</script> string.
 	 * @param array  $open_parsed  Parsed opening tag.
@@ -913,8 +881,7 @@ class Consent_Guard_Script_Blocker {
 		$raw_src        = isset( $attrs_by_key['src'] ) ? $attrs_by_key['src']['value'] : '';
 		$normalized_src = $this->normalize_url_for_matching( $raw_src );
 		$decoded_open   = $this->decode_attribute_value( $open_parsed['raw_open'] );
-		$clean_body     = $this->strip_js_comments( $inner_body );
-		$match_source   = $enqueued_src . ' ' . $raw_src . ' ' . $normalized_src . ' ' . $decoded_open . "\n" . $clean_body;
+		$match_source   = $enqueued_src . ' ' . $raw_src . ' ' . $normalized_src . ' ' . $decoded_open . "\n" . $inner_body;
 		$matched_rule   = $this->match_script_rule( $handle, $match_source );
 
 		if ( ! $matched_rule ) {
@@ -1007,7 +974,8 @@ class Consent_Guard_Script_Blocker {
 	}
 
 	/**
-	 * Process a single parsed <iframe> element, gating both `src` and `srcdoc`.
+	 * Process a single parsed <iframe> element, gating `src`, `srcdoc`, and common
+	 * lazy-load attributes (`data-src`, `data-lazy-src`, `data-litespeed-src`, `data-orig-src`).
 	 *
 	 * @param string $full_element Original full <iframe>...</iframe> string.
 	 * @param array  $open_parsed  Parsed opening tag.
@@ -1023,18 +991,29 @@ class Consent_Guard_Script_Blocker {
 			return $full_element;
 		}
 
-		$src_val        = isset( $attrs_by_key['src'] ) ? $attrs_by_key['src']['value'] : '';
-		$srcdoc_val     = isset( $attrs_by_key['srcdoc'] ) ? $attrs_by_key['srcdoc']['value'] : '';
-		$normalized_src = $this->normalize_url_for_matching( $src_val );
-		$decoded_srcdoc = $this->decode_attribute_value( $srcdoc_val );
+		$lazy_attr_names = array( 'data-src', 'data-lazy-src', 'data-litespeed-src', 'data-orig-src' );
+		$src_val         = isset( $attrs_by_key['src'] ) ? $attrs_by_key['src']['value'] : '';
+		$srcdoc_val      = isset( $attrs_by_key['srcdoc'] ) ? $attrs_by_key['srcdoc']['value'] : '';
+		$normalized_src  = $this->normalize_url_for_matching( $src_val );
+		$decoded_srcdoc  = $this->decode_attribute_value( $srcdoc_val );
 
-		if ( '' === $src_val && '' === $srcdoc_val ) {
+		$lazy_raw_url   = '';
+		$match_haystack = $src_val . "\n" . $normalized_src . "\n" . $srcdoc_val . "\n" . $decoded_srcdoc;
+		foreach ( $lazy_attr_names as $lazy_attr ) {
+			if ( isset( $attrs_by_key[ $lazy_attr ] ) && '' !== trim( (string) $attrs_by_key[ $lazy_attr ]['value'] ) ) {
+				$lv              = (string) $attrs_by_key[ $lazy_attr ]['value'];
+				$match_haystack .= "\n" . $lv . "\n" . $this->normalize_url_for_matching( $lv );
+				if ( '' === $lazy_raw_url ) {
+					$lazy_raw_url = $lv;
+				}
+			}
+		}
+
+		if ( '' === $src_val && '' === $srcdoc_val && '' === $lazy_raw_url ) {
 			return $full_element;
 		}
 
-		$match_haystack = $src_val . "\n" . $normalized_src . "\n" . $srcdoc_val . "\n" . $decoded_srcdoc;
-		$matched_rule   = null;
-
+		$matched_rule = null;
 		foreach ( $this->get_active_rules() as $rule ) {
 			if ( 'iframe' !== ( $rule['match_type'] ?? '' ) ) {
 				continue;
@@ -1051,8 +1030,14 @@ class Consent_Guard_Script_Blocker {
 			return $full_element;
 		}
 
-		$new_attrs = array();
-		$added_src = false;
+		// Prefer a real non-blank src URL, otherwise use the lazy-loaded URL.
+		$effective_src = ( '' !== $normalized_src && 'about:blank' !== strtolower( $normalized_src ) )
+			? $normalized_src
+			: ( '' !== $lazy_raw_url ? $this->normalize_url_for_matching( $lazy_raw_url ) : '' );
+
+		$new_attrs         = array();
+		$added_src         = false;
+		$added_consent_src = false;
 
 		foreach ( $open_parsed['attrs'] as $attr ) {
 			if ( 'src' === $attr['name'] ) {
@@ -1064,13 +1049,21 @@ class Consent_Guard_Script_Blocker {
 					'value'     => 'about:blank',
 					'quote'     => '"',
 				);
-				$new_attrs[] = array(
-					'raw_name'  => 'data-consent-src',
-					'name'      => 'data-consent-src',
-					'has_value' => true,
-					'value'     => esc_attr( $this->normalize_url_for_matching( $attr['value'] ) ),
-					'quote'     => '"',
-				);
+				if ( '' !== $effective_src && ! $added_consent_src ) {
+					$added_consent_src = true;
+					$new_attrs[]       = array(
+						'raw_name'  => 'data-consent-src',
+						'name'      => 'data-consent-src',
+						'has_value' => true,
+						'value'     => esc_attr( $effective_src ),
+						'quote'     => '"',
+					);
+				}
+				continue;
+			}
+
+			if ( in_array( $attr['name'], $lazy_attr_names, true ) ) {
+				// Strip lazy-load source attributes so lazy-loaders cannot load the embed before consent.
 				continue;
 			}
 
@@ -1100,6 +1093,15 @@ class Consent_Guard_Script_Blocker {
 				)
 			);
 		}
+		if ( '' !== $effective_src && ! $added_consent_src ) {
+			$new_attrs[] = array(
+				'raw_name'  => 'data-consent-src',
+				'name'      => 'data-consent-src',
+				'has_value' => true,
+				'value'     => esc_attr( $effective_src ),
+				'quote'     => '"',
+			);
+		}
 
 		$new_attrs[] = array(
 			'raw_name'  => 'data-consent-category',
@@ -1118,6 +1120,223 @@ class Consent_Guard_Script_Blocker {
 
 		$close_suffix = $open_parsed['self_closing'] ? ' />' : '>' . $inner_body . $close_raw;
 		return '<iframe' . $this->serialize_attributes( $new_attrs ) . $close_suffix;
+	}
+
+	/**
+	 * Process a single parsed <img> element to gate matching tracking pixels.
+	 *
+	 * @param string $full_element Original <img ...> tag.
+	 * @param array  $open_parsed  Parsed opening tag.
+	 * @return string
+	 */
+	private function process_img_element( $full_element, array $open_parsed ) {
+		$attrs_by_key = $open_parsed['attrs_by_key'];
+
+		if ( isset( $attrs_by_key['data-consent-category'] ) || $this->has_ignore_attribute( $attrs_by_key ) ) {
+			return $full_element;
+		}
+
+		$lazy_attr_names = array( 'data-src', 'data-lazy-src', 'data-litespeed-src', 'data-orig-src' );
+		$src_val         = isset( $attrs_by_key['src'] ) ? (string) $attrs_by_key['src']['value'] : '';
+		$normalized_src  = $this->normalize_url_for_matching( $src_val );
+		$lazy_raw_url    = '';
+		$match_haystack  = $src_val . "\n" . $normalized_src;
+
+		foreach ( $lazy_attr_names as $lazy_attr ) {
+			if ( isset( $attrs_by_key[ $lazy_attr ] ) && '' !== trim( (string) $attrs_by_key[ $lazy_attr ]['value'] ) ) {
+				$lv              = (string) $attrs_by_key[ $lazy_attr ]['value'];
+				$match_haystack .= "\n" . $lv . "\n" . $this->normalize_url_for_matching( $lv );
+				if ( '' === $lazy_raw_url ) {
+					$lazy_raw_url = $lv;
+				}
+			}
+		}
+
+		if ( '' === $src_val && '' === $lazy_raw_url ) {
+			return $full_element;
+		}
+
+		$matched_rule = null;
+		foreach ( $this->get_active_rules() as $rule ) {
+			if ( 'pixel' !== ( $rule['match_type'] ?? '' ) ) {
+				continue;
+			}
+			foreach ( $rule['tokens'] as $token ) {
+				if ( false !== stripos( $match_haystack, $token ) ) {
+					$matched_rule = $rule;
+					break 2;
+				}
+			}
+		}
+
+		if ( ! $matched_rule ) {
+			return $full_element;
+		}
+
+		$effective_src = '' !== $normalized_src ? $normalized_src : $this->normalize_url_for_matching( $lazy_raw_url );
+		$blank_gif     = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+		$new_attrs     = array();
+		$added_src     = false;
+
+		foreach ( $open_parsed['attrs'] as $attr ) {
+			if ( 'src' === $attr['name'] ) {
+				$added_src   = true;
+				$new_attrs[] = array(
+					'raw_name'  => 'src',
+					'name'      => 'src',
+					'has_value' => true,
+					'value'     => $blank_gif,
+					'quote'     => '"',
+				);
+				continue;
+			}
+			if ( in_array( $attr['name'], $lazy_attr_names, true ) ) {
+				continue;
+			}
+			$new_attrs[] = $attr;
+		}
+
+		if ( ! $added_src ) {
+			array_unshift(
+				$new_attrs,
+				array(
+					'raw_name'  => 'src',
+					'name'      => 'src',
+					'has_value' => true,
+					'value'     => $blank_gif,
+					'quote'     => '"',
+				)
+			);
+		}
+
+		$new_attrs[] = array(
+			'raw_name'  => 'data-consent-src',
+			'name'      => 'data-consent-src',
+			'has_value' => true,
+			'value'     => esc_attr( $effective_src ),
+			'quote'     => '"',
+		);
+		$new_attrs[] = array(
+			'raw_name'  => 'data-consent-category',
+			'name'      => 'data-consent-category',
+			'has_value' => true,
+			'value'     => esc_attr( $matched_rule['category'] ),
+			'quote'     => '"',
+		);
+		$new_attrs[] = array(
+			'raw_name'  => 'data-consent-rule',
+			'name'      => 'data-consent-rule',
+			'has_value' => true,
+			'value'     => esc_attr( $matched_rule['id'] ),
+			'quote'     => '"',
+		);
+
+		$close_suffix = $open_parsed['self_closing'] ? ' />' : '>';
+		return '<img' . $this->serialize_attributes( $new_attrs ) . $close_suffix;
+	}
+
+	/**
+	 * Process a single parsed <link> resource hint (`preload`, `prefetch`, `preconnect`,
+	 * `dns-prefetch`, `modulepreload`) so third-party trackers are not contacted early.
+	 *
+	 * @param string $full_element Original <link ...> tag.
+	 * @param array  $open_parsed  Parsed opening tag.
+	 * @return string
+	 */
+	private function process_link_element( $full_element, array $open_parsed ) {
+		$attrs_by_key = $open_parsed['attrs_by_key'];
+
+		if ( isset( $attrs_by_key['data-consent-category'] ) || $this->has_ignore_attribute( $attrs_by_key ) ) {
+			return $full_element;
+		}
+
+		if ( ! isset( $attrs_by_key['rel'], $attrs_by_key['href'] ) ) {
+			return $full_element;
+		}
+
+		$rel_raw     = strtolower( trim( $this->decode_attribute_value( $attrs_by_key['rel']['value'] ) ) );
+		$rel_tokens  = preg_split( '/\s+/', $rel_raw );
+		$hint_rels   = array( 'preload', 'prefetch', 'preconnect', 'dns-prefetch', 'modulepreload' );
+		$is_hint_rel = false;
+		if ( is_array( $rel_tokens ) ) {
+			foreach ( $rel_tokens as $rt ) {
+				if ( in_array( $rt, $hint_rels, true ) ) {
+					$is_hint_rel = true;
+					break;
+				}
+			}
+		}
+		if ( ! $is_hint_rel ) {
+			return $full_element;
+		}
+
+		$href_val        = (string) $attrs_by_key['href']['value'];
+		$normalized_href = $this->normalize_url_for_matching( $href_val );
+		if ( '' === $normalized_href ) {
+			return $full_element;
+		}
+
+		$haystack     = $href_val . "\n" . $normalized_href;
+		$matched_rule = null;
+		foreach ( $this->get_active_rules() as $rule ) {
+			$mt = $rule['match_type'] ?? 'src_or_inline';
+			if ( 'handle' === $mt ) {
+				continue;
+			}
+			foreach ( $rule['tokens'] as $token ) {
+				if ( false !== stripos( $haystack, $token ) ) {
+					$matched_rule = $rule;
+					break 2;
+				}
+			}
+		}
+
+		if ( ! $matched_rule ) {
+			return $full_element;
+		}
+
+		$new_attrs = array();
+		foreach ( $open_parsed['attrs'] as $attr ) {
+			if ( 'rel' === $attr['name'] ) {
+				$new_attrs[] = array(
+					'raw_name'  => 'data-consent-rel',
+					'name'      => 'data-consent-rel',
+					'has_value' => true,
+					'value'     => esc_attr( $this->decode_attribute_value( $attr['value'] ) ),
+					'quote'     => '"',
+				);
+				continue;
+			}
+			if ( 'href' === $attr['name'] ) {
+				$new_attrs[] = array(
+					'raw_name'  => 'data-consent-href',
+					'name'      => 'data-consent-href',
+					'has_value' => true,
+					'value'     => esc_attr( $normalized_href ),
+					'quote'     => '"',
+				);
+				continue;
+			}
+			$new_attrs[] = $attr;
+		}
+
+		$new_attrs[] = array(
+			'raw_name'  => 'data-consent-category',
+			'name'      => 'data-consent-category',
+			'has_value' => true,
+			'value'     => esc_attr( $matched_rule['category'] ),
+			'quote'     => '"',
+		);
+		$new_attrs[] = array(
+			'raw_name'  => 'data-consent-rule',
+			'name'      => 'data-consent-rule',
+			'has_value' => true,
+			'value'     => esc_attr( $matched_rule['id'] ),
+			'quote'     => '"',
+		);
+
+		$close_suffix = $open_parsed['self_closing'] ? ' />' : '>';
+		return '<link' . $this->serialize_attributes( $new_attrs ) . $close_suffix;
 	}
 
 	/**
@@ -1205,7 +1424,7 @@ class Consent_Guard_Script_Blocker {
 		foreach ( $this->get_active_rules() as $rule ) {
 			$type = $rule['match_type'] ?? 'src_or_inline';
 
-			if ( 'iframe' === $type ) {
+			if ( 'iframe' === $type || 'pixel' === $type ) {
 				continue;
 			}
 

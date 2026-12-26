@@ -231,6 +231,9 @@ class Consent_Guard_Database {
 				update_option( 'consent_guard_schema_failed', time(), false );
 			}
 			if ( $upgraded && '' !== $installed ) {
+				// Non-destructively merge newly added default rules once without overwriting custom rules.
+				Consent_Guard_Settings::merge_missing_default_rules( array( 'gtm', 'gtm-noscript', 'tracking-pixels' ) );
+
 				// Best-effort cache invalidation so cached legacy frontend assets refresh cleanly after upgrade.
 				if ( function_exists( 'rocket_clean_domain' ) ) {
 					rocket_clean_domain();
@@ -314,16 +317,98 @@ class Consent_Guard_Database {
 	}
 
 	/**
+	 * Check whether an IPv4 or IPv6 address falls within a CIDR range (or exact IP).
+	 *
+	 * @param string $ip   Validated IP address.
+	 * @param string $cidr IP address or CIDR notation (e.g. `10.0.0.0/8`, `2001:db8::/32`).
+	 * @return bool
+	 */
+	private static function ip_in_cidr( $ip, $cidr ) {
+		$cidr = trim( (string) $cidr );
+		if ( '' === $cidr ) {
+			return false;
+		}
+		if ( false === strpos( $cidr, '/' ) ) {
+			return @inet_pton( $ip ) !== false && @inet_pton( $ip ) === @inet_pton( $cidr );
+		}
+
+		list( $subnet, $prefix_str ) = explode( '/', $cidr, 2 );
+		if ( ! ctype_digit( $prefix_str ) ) {
+			return false;
+		}
+
+		$ip_bin     = @inet_pton( $ip );
+		$subnet_bin = @inet_pton( $subnet );
+		if ( false === $ip_bin || false === $subnet_bin || strlen( $ip_bin ) !== strlen( $subnet_bin ) ) {
+			return false;
+		}
+
+		$max_bits = strlen( $ip_bin ) * 8;
+		$prefix   = (int) $prefix_str;
+		if ( $prefix < 0 || $prefix > $max_bits ) {
+			return false;
+		}
+
+		$full_bytes = intdiv( $prefix, 8 );
+		$rem_bits   = $prefix % 8;
+
+		if ( $full_bytes > 0 && substr( $ip_bin, 0, $full_bytes ) !== substr( $subnet_bin, 0, $full_bytes ) ) {
+			return false;
+		}
+		if ( $rem_bits > 0 ) {
+			$mask = ( 0xFF << ( 8 - $rem_bits ) ) & 0xFF;
+			if ( ( ord( $ip_bin[ $full_bytes ] ) & $mask ) !== ( ord( $subnet_bin[ $full_bytes ] ) & $mask ) ) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Determine whether an IP belongs to the configured trusted proxy list
+	 * (or private/reserved ranges when no explicit proxy list is supplied).
+	 *
+	 * @param string   $ip             Validated IP address.
+	 * @param string[] $trusted_cidrs  Explicit trusted proxy IPs/CIDRs.
+	 * @return bool
+	 */
+	private static function is_trusted_proxy_ip( $ip, array $trusted_cidrs ) {
+		if ( ! empty( $trusted_cidrs ) ) {
+			foreach ( $trusted_cidrs as $cidr ) {
+				if ( self::ip_in_cidr( $ip, $cidr ) ) {
+					return true;
+				}
+			}
+			return false;
+		}
+
+		// When no explicit proxy CIDRs are configured, treat private/reserved IPs as proxy hops.
+		return false === filter_var( $ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE );
+	}
+
+	/**
 	 * Best-effort visitor IP resolution (used ONLY for hashing, never stored raw).
 	 *
-	 * Defaults to REMOTE_ADDR to prevent client-header spoofing (e.g. forged
-	 * X-Forwarded-For / CF-Connecting-IP headers bypassing rate limits). Sites
-	 * behind a trusted reverse proxy or CDN may opt in via the
-	 * `consent_guard_trusted_proxy_headers` filter.
+	 * Defaults to REMOTE_ADDR to prevent client-header spoofing. When a trusted
+	 * proxy header is configured (via settings or `consent_guard_trusted_proxy_headers`):
+	 * - If `trusted_proxy_ips` is configured, proxy headers are only honored when
+	 *   `REMOTE_ADDR` matches a trusted proxy IP/CIDR.
+	 * - Comma-separated headers (`X-Forwarded-For`) are walked RIGHT-TO-LEFT,
+	 *   skipping trusted proxy hops so client-injected leftmost entries cannot
+	 *   spoof the visitor IP or bypass rate limits.
 	 *
 	 * @return string
 	 */
 	public static function get_client_ip() {
+		$remote_addr = '';
+		if ( ! empty( $_SERVER['REMOTE_ADDR'] ) && is_string( $_SERVER['REMOTE_ADDR'] ) ) {
+			$candidate_remote = trim( sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) );
+			if ( filter_var( $candidate_remote, FILTER_VALIDATE_IP ) ) {
+				$remote_addr = $candidate_remote;
+			}
+		}
+
 		$default_headers   = array();
 		$configured_header = (string) Consent_Guard_Settings::get( 'trusted_proxy_header', '' );
 		if ( in_array( $configured_header, array( 'HTTP_CF_CONNECTING_IP', 'HTTP_X_FORWARDED_FOR', 'HTTP_X_REAL_IP' ), true ) ) {
@@ -338,26 +423,61 @@ class Consent_Guard_Database {
 		 * @param string[] $headers Ordered list of $_SERVER keys to trust.
 		 */
 		$proxy_headers = apply_filters( 'consent_guard_trusted_proxy_headers', $default_headers );
-		$candidates    = is_array( $proxy_headers ) ? $proxy_headers : array();
-		$candidates[]  = 'REMOTE_ADDR';
+		$proxy_headers = is_array( $proxy_headers ) ? $proxy_headers : array();
 
-		foreach ( $candidates as $header ) {
-			if ( ! is_string( $header ) || empty( $_SERVER[ $header ] ) ) {
-				continue;
+		$raw_trusted_ips = (string) Consent_Guard_Settings::get( 'trusted_proxy_ips', '' );
+		$trusted_cidrs   = '' !== trim( $raw_trusted_ips ) ? preg_split( '/[\s,]+/', trim( $raw_trusted_ips ) ) : array();
+		if ( ! is_array( $trusted_cidrs ) ) {
+			$trusted_cidrs = array();
+		}
+		/**
+		 * Filter the list of trusted proxy IPs or CIDR ranges.
+		 *
+		 * @param string[] $trusted_cidrs List of trusted proxy IPs/CIDRs.
+		 */
+		$trusted_cidrs = apply_filters( 'consent_guard_trusted_proxy_ips', $trusted_cidrs );
+		$trusted_cidrs = is_array( $trusted_cidrs ) ? array_values( array_filter( array_map( 'trim', $trusted_cidrs ) ) ) : array();
+
+		// If explicit trusted proxy CIDRs are configured, ignore proxy headers unless REMOTE_ADDR is a trusted proxy.
+		$can_trust_headers = empty( $trusted_cidrs ) || ( '' !== $remote_addr && self::is_trusted_proxy_ip( $remote_addr, $trusted_cidrs ) );
+
+		if ( $can_trust_headers ) {
+			foreach ( $proxy_headers as $header ) {
+				if ( ! is_string( $header ) || 'REMOTE_ADDR' === $header || empty( $_SERVER[ $header ] ) || ! is_string( $_SERVER[ $header ] ) ) {
+					continue;
+				}
+				$raw = sanitize_text_field( wp_unslash( $_SERVER[ $header ] ) );
+				if ( false !== strpos( $raw, ',' ) ) {
+					// Walk X-Forwarded-For right-to-left, skipping trusted proxy hops so spoofed leftmost entries are ignored.
+					$parts     = array_map( 'trim', explode( ',', $raw ) );
+					$valid_ips = array();
+					foreach ( $parts as $p ) {
+						if ( filter_var( $p, FILTER_VALIDATE_IP ) ) {
+							$valid_ips[] = $p;
+						}
+					}
+					if ( ! empty( $valid_ips ) ) {
+						for ( $idx = count( $valid_ips ) - 1; $idx >= 0; --$idx ) {
+							if ( ! self::is_trusted_proxy_ip( $valid_ips[ $idx ], $trusted_cidrs ) ) {
+								return (string) apply_filters( 'consent_guard_client_ip', $valid_ips[ $idx ] );
+							}
+						}
+						// All hops were trusted/private; use the rightmost valid IP rather than client-spoofable leftmost.
+						return (string) apply_filters( 'consent_guard_client_ip', $valid_ips[ count( $valid_ips ) - 1 ] );
+					}
+				} elseif ( filter_var( $raw, FILTER_VALIDATE_IP ) ) {
+					/**
+					 * Filter the resolved client IP before it is hashed.
+					 *
+					 * @param string $raw Validated IP address.
+					 */
+					return (string) apply_filters( 'consent_guard_client_ip', $raw );
+				}
 			}
-			$raw = sanitize_text_field( wp_unslash( $_SERVER[ $header ] ) );
-			if ( false !== strpos( $raw, ',' ) ) {
-				$parts = explode( ',', $raw );
-				$raw   = trim( $parts[0] );
-			}
-			if ( filter_var( $raw, FILTER_VALIDATE_IP ) ) {
-				/**
-				 * Filter the resolved client IP before it is hashed.
-				 *
-				 * @param string $raw Validated IP address.
-				 */
-				return (string) apply_filters( 'consent_guard_client_ip', $raw );
-			}
+		}
+
+		if ( '' !== $remote_addr ) {
+			return (string) apply_filters( 'consent_guard_client_ip', $remote_addr );
 		}
 
 		return '0.0.0.0';
