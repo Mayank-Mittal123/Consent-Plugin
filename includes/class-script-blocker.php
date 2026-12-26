@@ -18,22 +18,41 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Consent_Guard_Script_Blocker {
 
 	/**
-	 * Non-executable script MIME types that must never be blocked.
+	 * Executable HTML5 JavaScript script MIME types (plus ES module).
+	 *
+	 * Any `<script>` with a non-empty `type` outside this allowlist (such as
+	 * `text/x-handlebars-template`, `application/json`, `application/ld+json`,
+	 * `text/template`, `importmap`, `speculationrules`, `text/plain`, etc.) is
+	 * non-executable and must never be blocked or rewritten.
 	 *
 	 * @var string[]
 	 */
-	const NON_EXECUTABLE_SCRIPT_TYPES = array(
-		'application/json',
-		'application/ld+json',
-		'text/plain',
-		'text/html',
-		'text/template',
-		'importmap',
-		'speculationrules',
+	const EXECUTABLE_SCRIPT_TYPES = array(
+		'module',
+		'application/ecmascript',
+		'application/javascript',
+		'application/x-ecmascript',
+		'application/x-javascript',
+		'text/ecmascript',
+		'text/javascript',
+		'text/javascript1.0',
+		'text/javascript1.1',
+		'text/javascript1.2',
+		'text/javascript1.3',
+		'text/javascript1.4',
+		'text/javascript1.5',
+		'text/jscript',
+		'text/livescript',
+		'text/x-ecmascript',
+		'text/x-javascript',
 	);
 
 	/**
 	 * HTML elements whose inner content must be skipped verbatim.
+	 *
+	 * Note: `<noscript>` is intentionally NOT skipped so tracking `<iframe>`
+	 * embeds inside `<noscript>` (e.g. GTM `ns.html`) are gated for visitors
+	 * with JavaScript disabled.
 	 *
 	 * @var string[]
 	 */
@@ -42,7 +61,6 @@ class Consent_Guard_Script_Blocker {
 		'style',
 		'title',
 		'xmp',
-		'noscript',
 		'template',
 	);
 
@@ -778,6 +796,94 @@ class Consent_Guard_Script_Blocker {
 	}
 
 	/**
+	 * Determine whether a `<script>` `type` attribute value is executable JavaScript
+	 * or an ES module per the HTML5 specification.
+	 *
+	 * @param string $type_value Decoded `type` attribute value.
+	 * @return bool
+	 */
+	private function is_executable_script_type( $type_value ) {
+		$trimmed = strtolower( trim( (string) $type_value ) );
+		if ( '' === $trimmed ) {
+			return true;
+		}
+		if ( false !== strpos( $trimmed, ';' ) ) {
+			$trimmed = trim( substr( $trimmed, 0, strpos( $trimmed, ';' ) ) );
+		}
+		return in_array( $trimmed, self::EXECUTABLE_SCRIPT_TYPES, true );
+	}
+
+	/**
+	 * Strip JavaScript single-line (`//`) and multi-line (`/* ... *\/`) comments
+	 * while preserving string and template literals intact so commented-out URLs
+	 * or notes never cause false-positive script blocking.
+	 *
+	 * @param string $code Inline JavaScript source.
+	 * @return string
+	 */
+	private function strip_js_comments( $code ) {
+		if ( ! is_string( $code ) || '' === $code || ( false === strpos( $code, '//' ) && false === strpos( $code, '/*' ) ) ) {
+			return (string) $code;
+		}
+
+		$len      = strlen( $code );
+		$out      = '';
+		$i        = 0;
+		$in_quote = '';
+
+		while ( $i < $len ) {
+			$ch = $code[ $i ];
+
+			if ( '' !== $in_quote ) {
+				$out .= $ch;
+				if ( '\\' === $ch && $i + 1 < $len ) {
+					$out .= $code[ $i + 1 ];
+					$i   += 2;
+					continue;
+				}
+				if ( $ch === $in_quote ) {
+					$in_quote = '';
+				}
+				++$i;
+				continue;
+			}
+
+			if ( "'" === $ch || '"' === $ch || '`' === $ch ) {
+				$in_quote = $ch;
+				$out     .= $ch;
+				++$i;
+				continue;
+			}
+
+			if ( '/' === $ch && $i + 1 < $len ) {
+				$next = $code[ $i + 1 ];
+				if ( '/' === $next ) {
+					$i += 2;
+					while ( $i < $len && "\n" !== $code[ $i ] && "\r" !== $code[ $i ] ) {
+						++$i;
+					}
+					$out .= ' ';
+					continue;
+				}
+				if ( '*' === $next ) {
+					$end_comment = strpos( $code, '*/', $i + 2 );
+					if ( false === $end_comment ) {
+						break;
+					}
+					$i    = $end_comment + 2;
+					$out .= ' ';
+					continue;
+				}
+			}
+
+			$out .= $ch;
+			++$i;
+		}
+
+		return $out;
+	}
+
+	/**
 	 * Process a single parsed <script> element.
 	 *
 	 * @param string $full_element Original full <script>...</script> string.
@@ -795,11 +901,11 @@ class Consent_Guard_Script_Blocker {
 			return $full_element;
 		}
 
-		// Ignore non-executable data scripts (JSON-LD, templates, import maps, speculation rules).
+		// Ignore all non-executable script types (templates, JSON-LD, Handlebars, import maps, etc.).
 		$original_type = '';
 		if ( isset( $attrs_by_key['type'] ) ) {
 			$original_type = strtolower( trim( $this->decode_attribute_value( $attrs_by_key['type']['value'] ) ) );
-			if ( in_array( $original_type, self::NON_EXECUTABLE_SCRIPT_TYPES, true ) ) {
+			if ( ! $this->is_executable_script_type( $original_type ) ) {
 				return $full_element;
 			}
 		}
@@ -807,7 +913,8 @@ class Consent_Guard_Script_Blocker {
 		$raw_src        = isset( $attrs_by_key['src'] ) ? $attrs_by_key['src']['value'] : '';
 		$normalized_src = $this->normalize_url_for_matching( $raw_src );
 		$decoded_open   = $this->decode_attribute_value( $open_parsed['raw_open'] );
-		$match_source   = $enqueued_src . ' ' . $raw_src . ' ' . $normalized_src . ' ' . $decoded_open . "\n" . $inner_body;
+		$clean_body     = $this->strip_js_comments( $inner_body );
+		$match_source   = $enqueued_src . ' ' . $raw_src . ' ' . $normalized_src . ' ' . $decoded_open . "\n" . $clean_body;
 		$matched_rule   = $this->match_script_rule( $handle, $match_source );
 
 		if ( ! $matched_rule ) {

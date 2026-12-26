@@ -18,13 +18,13 @@
 		} else if (role === 'accent') {
 			$('#cg-prev-link').css('color', color);
 		} else if (role === 'primary-bg') {
-			$('#cg-prev-accept').css('background-color', color);
+			$('#cg-prev-accept, #cg-prev-reject').css('background-color', color);
 		} else if (role === 'primary-text') {
-			$('#cg-prev-accept').css('color', color);
+			$('#cg-prev-accept, #cg-prev-reject').css('color', color);
 		} else if (role === 'secondary-bg') {
-			$('#cg-prev-reject, #cg-prev-customize').css('background-color', color);
+			$('#cg-prev-customize').css('background-color', color);
 		} else if (role === 'secondary-text') {
-			$('#cg-prev-reject, #cg-prev-customize').css('color', color);
+			$('#cg-prev-customize').css('color', color);
 		}
 	}
 

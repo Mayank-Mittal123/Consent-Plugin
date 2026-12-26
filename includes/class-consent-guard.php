@@ -61,8 +61,6 @@ class Consent_Guard {
 	 * Constructor.
 	 */
 	private function __construct() {
-		Consent_Guard_Database::maybe_upgrade();
-
 		add_action( 'init', array( $this, 'load_textdomain' ), 1 );
 		add_action( 'init', array( $this, 'init_modules' ), 5 );
 		add_action( 'consent_guard_purge_old_logs', array( 'Consent_Guard_Database', 'purge_old_logs' ) );
@@ -113,6 +111,8 @@ class Consent_Guard {
 	 * @return void
 	 */
 	public function init_modules() {
+		Consent_Guard_Database::maybe_upgrade();
+
 		$this->rest_api->init();
 		$this->integrations->init();
 

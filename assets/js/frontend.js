@@ -259,14 +259,20 @@
 
 		var host = (window.location && window.location.hostname) ? window.location.hostname : '';
 		var domains = [''];
-		if (host && host !== 'localhost' && !/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
-			domains.push(host);
-			domains.push('.' + host);
+		var isIp = /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.indexOf(':') !== -1;
+		if (host && host !== 'localhost' && !isIp) {
 			var hostParts = host.split('.');
-			if (hostParts.length > 2) {
-				var rootDomain = hostParts.slice(-2).join('.');
-				domains.push(rootDomain);
-				domains.push('.' + rootDomain);
+			if (hostParts.length >= 2) {
+				for (var h = 0; h <= hostParts.length - 2; h++) {
+					var suffix = hostParts.slice(h).join('.');
+					if (domains.indexOf(suffix) === -1) {
+						domains.push(suffix);
+					}
+					var dotSuffix = '.' + suffix;
+					if (domains.indexOf(dotSuffix) === -1) {
+						domains.push(dotSuffix);
+					}
+				}
 			}
 		}
 

@@ -33,6 +33,177 @@ class Consent_Guard_Admin {
 		add_action( 'admin_post_consent_guard_clear_logs', array( $this, 'handle_clear_logs' ) );
 		add_action( 'admin_post_consent_guard_reset_rules', array( $this, 'handle_reset_rules' ) );
 		add_action( 'admin_post_consent_guard_sanitize_legacy_urls', array( $this, 'handle_sanitize_legacy_urls' ) );
+
+		// WordPress Privacy Tools integration (Policy Guide, Personal Data Export & Erasure).
+		add_action( 'admin_init', array( $this, 'add_privacy_policy_content' ) );
+		add_filter( 'wp_privacy_personal_data_exporters', array( $this, 'register_personal_data_exporters' ) );
+		add_filter( 'wp_privacy_personal_data_erasers', array( $this, 'register_personal_data_erasers' ) );
+	}
+
+	/**
+	 * Provide suggested Privacy Policy Guide text for WordPress Settings > Privacy.
+	 *
+	 * @return void
+	 */
+	public function add_privacy_policy_content() {
+		if ( ! function_exists( 'wp_add_privacy_policy_content' ) ) {
+			return;
+		}
+
+		$cookie_name = Consent_Guard_Settings::sanitize_cookie_name( Consent_Guard_Settings::get( 'cookie_name', 'consent_guard_consent' ) );
+		$retention   = absint( Consent_Guard_Settings::get( 'audit_log_retention_days', 365 ) );
+
+		$content = '<p>' . sprintf(
+			/* translators: %s: Consent cookie name */
+			esc_html__( 'This website uses ConsentGuard to record and enforce your cookie consent preferences. A strictly necessary first-party cookie (%s) stores your chosen consent categories, consent policy version, timestamp, and a randomly generated Consent ID.', 'consent-guard' ),
+			'<code>' . esc_html( $cookie_name ) . '</code>'
+		) . '</p>';
+
+		$content .= '<p>' . sprintf(
+			/* translators: %d: Audit log retention period in days */
+			esc_html__( 'When consent audit logging is enabled, we store a consent record containing your Consent ID, selected categories, action, policy version, page path (without query parameters), UTC timestamps, and a salted SHA-256 pseudonymized hash of your IP address and browser user agent. Audit records are automatically purged after %d days.', 'consent-guard' ),
+			$retention
+		) . '</p>';
+
+		wp_add_privacy_policy_content( 'ConsentGuard', wp_kses_post( $content ) );
+	}
+
+	/**
+	 * Register ConsentGuard with the WordPress Personal Data Exporter.
+	 *
+	 * @param array $exporters Registered exporters.
+	 * @return array
+	 */
+	public function register_personal_data_exporters( $exporters ) {
+		$exporters['consent-guard'] = array(
+			'exporter_friendly_name' => __( 'ConsentGuard Consent Audit Log', 'consent-guard' ),
+			'callback'               => array( $this, 'export_personal_data' ),
+		);
+		return $exporters;
+	}
+
+	/**
+	 * Export ConsentGuard audit records associated with an email address (via site filter).
+	 *
+	 * @param string $email_address Requester email address.
+	 * @param int    $page          Pagination page.
+	 * @return array{data: array, done: bool}
+	 */
+	public function export_personal_data( $email_address, $page = 1 ) {
+		/**
+		 * Filter the list of ConsentGuard Consent IDs linked to a user email address.
+		 *
+		 * ConsentGuard does not store email addresses directly; sites that map visitor
+		 * Consent IDs to user accounts can return those IDs here to include them in
+		 * WordPress personal data exports and erasures.
+		 *
+		 * @param string[] $consent_ids   Matching Consent IDs.
+		 * @param string   $email_address Requester email address.
+		 */
+		$consent_ids = apply_filters( 'consent_guard_privacy_lookup_consent_ids', array(), $email_address );
+		if ( ! is_array( $consent_ids ) || empty( $consent_ids ) ) {
+			return array(
+				'data' => array(),
+				'done' => true,
+			);
+		}
+
+		$per_page     = 100;
+		$rows         = Consent_Guard_Database::get_logs_by_consent_ids( $consent_ids, (int) $page, $per_page );
+		$export_items = array();
+
+		foreach ( $rows as $row ) {
+			$export_items[] = array(
+				'group_id'    => 'consent-guard-logs',
+				'group_label' => __( 'ConsentGuard Audit Records', 'consent-guard' ),
+				'item_id'     => 'cg-log-' . (int) $row['id'],
+				'data'        => array(
+					array(
+						'name'  => __( 'Consent ID', 'consent-guard' ),
+						'value' => (string) $row['consent_id'],
+					),
+					array(
+						'name'  => __( 'Action', 'consent-guard' ),
+						'value' => (string) $row['action'],
+					),
+					array(
+						'name'  => __( 'Policy Version', 'consent-guard' ),
+						'value' => (string) $row['consent_version'],
+					),
+					array(
+						'name'  => __( 'Categories', 'consent-guard' ),
+						'value' => (string) $row['categories'],
+					),
+					array(
+						'name'  => __( 'Page URL', 'consent-guard' ),
+						'value' => (string) $row['page_url'],
+					),
+					array(
+						'name'  => __( 'Occurred At (UTC)', 'consent-guard' ),
+						'value' => (string) ( $row['occurred_at'] ?: $row['created_at'] ),
+					),
+				),
+			);
+		}
+
+		return array(
+			'data' => $export_items,
+			'done' => count( $rows ) < $per_page,
+		);
+	}
+
+	/**
+	 * Register ConsentGuard with the WordPress Personal Data Eraser.
+	 *
+	 * @param array $erasers Registered erasers.
+	 * @return array
+	 */
+	public function register_personal_data_erasers( $erasers ) {
+		$erasers['consent-guard'] = array(
+			'eraser_friendly_name' => __( 'ConsentGuard Consent Audit Log', 'consent-guard' ),
+			'callback'             => array( $this, 'erase_personal_data' ),
+		);
+		return $erasers;
+	}
+
+	/**
+	 * Erase ConsentGuard audit records associated with an email address (via site filter).
+	 *
+	 * @param string $email_address Requester email address.
+	 * @param int    $page          Pagination page.
+	 * @return array{items_removed: bool, items_retained: bool, messages: string[], done: bool}
+	 */
+	public function erase_personal_data( $email_address, $page = 1 ) {
+		$consent_ids = apply_filters( 'consent_guard_privacy_lookup_consent_ids', array(), $email_address );
+		if ( ! is_array( $consent_ids ) || empty( $consent_ids ) ) {
+			return array(
+				'items_removed'  => false,
+				'items_retained' => false,
+				'messages'       => array(
+					__( 'ConsentGuard stores pseudonymized consent records keyed by visitor Consent ID rather than email address. No email-linked records were found.', 'consent-guard' ),
+				),
+				'done'           => true,
+			);
+		}
+
+		$deleted = Consent_Guard_Database::delete_logs_by_consent_ids( $consent_ids );
+		if ( false === $deleted ) {
+			return array(
+				'items_removed'  => false,
+				'items_retained' => true,
+				'messages'       => array(
+					__( 'Unable to erase ConsentGuard audit records due to a database error.', 'consent-guard' ),
+				),
+				'done'           => true,
+			);
+		}
+
+		return array(
+			'items_removed'  => $deleted > 0,
+			'items_retained' => false,
+			'messages'       => array(),
+			'done'           => true,
+		);
 	}
 
 	/**
@@ -332,7 +503,7 @@ class Consent_Guard_Admin {
 					<span class="cg-version-pill">v<?php echo esc_html( CONSENT_GUARD_VERSION ); ?></span>
 				</h1>
 				<p class="cg-admin-subtitle">
-					<?php esc_html_e( 'GDPR & CCPA cookie consent management, prior script blocking, Google Consent Mode v2, WP Consent API, and anonymized audit logging.', 'consent-guard' ); ?>
+					<?php esc_html_e( 'GDPR & CCPA cookie consent management, prior script blocking, Google Consent Mode v2, WP Consent API, and pseudonymized audit logging.', 'consent-guard' ); ?>
 				</p>
 			</div>
 
@@ -422,6 +593,10 @@ class Consent_Guard_Admin {
 			}
 		}
 
+		if ( get_option( 'consent_guard_schema_failed' ) ) {
+			echo '<div class="notice notice-error"><p><strong>' . esc_html__( 'ConsentGuard Database Schema Warning:', 'consent-guard' ) . '</strong> ' . esc_html__( 'The consent audit log table schema could not be verified after the latest upgrade. Check database permissions (ALTER/INDEX privileges) and error logs; ConsentGuard will automatically retry verification periodically.', 'consent-guard' ) . '</p></div>';
+		}
+
 		// Surface non-destructive configuration & upgrade checklist without overriding admin choices.
 		$settings          = Consent_Guard_Settings::get_all();
 		$checklist_items   = array();
@@ -432,6 +607,11 @@ class Consent_Guard_Admin {
 		}
 		if ( empty( $settings['reload_on_revoke'] ) ) {
 			$checklist_items[] = __( 'Reload on consent withdrawal is currently disabled. Enabling it ensures already-loaded third-party tracking runtimes stop completely when consent is revoked.', 'consent-guard' );
+		}
+
+		$has_proxy_signal = ! empty( $_SERVER['HTTP_CF_CONNECTING_IP'] ) || ! empty( $_SERVER['HTTP_X_FORWARDED_FOR'] );
+		if ( $has_proxy_signal && empty( $settings['trusted_proxy_header'] ) && ! has_filter( 'consent_guard_trusted_proxy_headers' ) ) {
+			$checklist_items[] = __( 'A CDN or reverse-proxy header (CF-Connecting-IP / X-Forwarded-For) was detected, but Trusted Proxy / CDN IP Header is set to Direct Connection (REMOTE_ADDR). Configure your proxy header in Integrations & Audit so visitors do not share the 30/min audit rate limit.', 'consent-guard' );
 		}
 
 		if ( ! empty( $checklist_items ) || $unsanitized_count > 0 ) {
@@ -635,7 +815,7 @@ class Consent_Guard_Admin {
 						<span id="cg-prev-customize" class="cg-prev-btn" style="background:<?php echo esc_attr( $s['secondary_btn_bg'] ); ?>;color:<?php echo esc_attr( $s['secondary_btn_text'] ); ?>;">
 							<?php echo esc_html( $s['customize_label'] ); ?>
 						</span>
-						<span id="cg-prev-reject" class="cg-prev-btn" style="background:<?php echo esc_attr( $s['secondary_btn_bg'] ); ?>;color:<?php echo esc_attr( $s['secondary_btn_text'] ); ?>;">
+						<span id="cg-prev-reject" class="cg-prev-btn" style="background:<?php echo esc_attr( $s['primary_btn_bg'] ); ?>;color:<?php echo esc_attr( $s['primary_btn_text'] ); ?>;">
 							<?php echo esc_html( $s['reject_all_label'] ); ?>
 						</span>
 						<span id="cg-prev-accept" class="cg-prev-btn" style="background:<?php echo esc_attr( $s['primary_btn_bg'] ); ?>;color:<?php echo esc_attr( $s['primary_btn_text'] ); ?>;">
@@ -804,7 +984,7 @@ class Consent_Guard_Admin {
 			</div>
 
 			<p class="description" style="margin-bottom:12px;">
-				<?php esc_html_e( 'Enter comma-separated URL fragments, inline snippets, or WordPress script handles. Tip: For Advanced Google Consent Mode v2 (cookieless pings before consent), disable the Google Analytics / GA4 rule while keeping Google Consent Mode v2 enabled in the Integrations tab.', 'consent-guard' ); ?>
+				<?php esc_html_e( 'Enter comma-separated URL fragments, inline snippets, or WordPress script handles. Tip: Google Tag Manager (gtm.js) and GA4 are blocked by default so third-party tags inside GTM cannot fire before consent. If you configure native Consent Mode v2 triggers for all tags inside GTM, you may disable the GTM / GA4 rules while keeping Google Consent Mode v2 enabled in Integrations.', 'consent-guard' ); ?>
 			</p>
 
 			<table class="widefat striped cg-rules-table">
@@ -959,7 +1139,7 @@ class Consent_Guard_Admin {
 					<td>
 						<label>
 							<input type="checkbox" name="<?php echo esc_attr( $opt_name ); ?>[audit_log_enabled]" value="1" <?php checked( ! empty( $s['audit_log_enabled'] ) ); ?> />
-							<?php esc_html_e( 'Store anonymized consent records (salted SHA-256 IP hash, consent UUID, version, categories, UTC timestamp) in the local database.', 'consent-guard' ); ?>
+							<?php esc_html_e( 'Store pseudonymized consent records (salted SHA-256 IP hash, consent UUID, version, categories, UTC timestamp) in the local database.', 'consent-guard' ); ?>
 						</label>
 					</td>
 				</tr>
@@ -968,6 +1148,19 @@ class Consent_Guard_Admin {
 					<td>
 						<input type="number" id="cg-retention" class="small-text" min="7" max="3650" name="<?php echo esc_attr( $opt_name ); ?>[audit_log_retention_days]" value="<?php echo esc_attr( $s['audit_log_retention_days'] ); ?>" />
 						<p class="description"><?php esc_html_e( 'Records older than this threshold are automatically purged daily via WP-Cron.', 'consent-guard' ); ?></p>
+					</td>
+				</tr>
+				<tr>
+					<th scope="row"><label for="cg-trusted-proxy"><?php esc_html_e( 'Trusted Proxy / CDN IP Header', 'consent-guard' ); ?></label></th>
+					<td>
+						<?php $proxy_header = isset( $s['trusted_proxy_header'] ) ? (string) $s['trusted_proxy_header'] : ''; ?>
+						<select id="cg-trusted-proxy" name="<?php echo esc_attr( $opt_name ); ?>[trusted_proxy_header]">
+							<option value="" <?php selected( $proxy_header, '' ); ?>><?php esc_html_e( 'Direct Connection (REMOTE_ADDR — default)', 'consent-guard' ); ?></option>
+							<option value="HTTP_CF_CONNECTING_IP" <?php selected( $proxy_header, 'HTTP_CF_CONNECTING_IP' ); ?>><?php esc_html_e( 'Cloudflare (CF-Connecting-IP)', 'consent-guard' ); ?></option>
+							<option value="HTTP_X_FORWARDED_FOR" <?php selected( $proxy_header, 'HTTP_X_FORWARDED_FOR' ); ?>><?php esc_html_e( 'Reverse Proxy / Load Balancer (X-Forwarded-For)', 'consent-guard' ); ?></option>
+							<option value="HTTP_X_REAL_IP" <?php selected( $proxy_header, 'HTTP_X_REAL_IP' ); ?>><?php esc_html_e( 'Nginx Proxy (X-Real-IP)', 'consent-guard' ); ?></option>
+						</select>
+						<p class="description"><?php esc_html_e( 'Select your CDN or reverse-proxy header only if your web server sits behind that trusted proxy, so visitors do not share the per-IP audit rate limit. Raw IPs are never stored — only salted SHA-256 hashes.', 'consent-guard' ); ?></p>
 					</td>
 				</tr>
 			</table>
@@ -1075,7 +1268,7 @@ class Consent_Guard_Admin {
 						<th><?php esc_html_e( 'Action', 'consent-guard' ); ?></th>
 						<th><?php esc_html_e( 'Version', 'consent-guard' ); ?></th>
 						<th><?php esc_html_e( 'Categories', 'consent-guard' ); ?></th>
-						<th><?php esc_html_e( 'Anonymized IP Hash', 'consent-guard' ); ?></th>
+						<th><?php esc_html_e( 'Pseudonymized IP Hash', 'consent-guard' ); ?></th>
 						<th><?php esc_html_e( 'Page URL', 'consent-guard' ); ?></th>
 					</tr>
 				</thead>

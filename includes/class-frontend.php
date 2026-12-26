@@ -219,7 +219,7 @@ class Consent_Guard_Frontend {
 						</button>
 
 						<?php if ( $show_reject ) : ?>
-							<button type="button" class="cg-btn cg-btn-secondary" data-cg-reject-all>
+							<button type="button" class="cg-btn cg-btn-primary" data-cg-reject-all>
 								<?php echo esc_html( $settings['reject_all_label'] ); ?>
 							</button>
 						<?php endif; ?>
@@ -296,11 +296,11 @@ class Consent_Guard_Frontend {
 						<?php endif; ?>
 					</div>
 					<div class="cg-modal-footer-actions">
-						<button type="button" class="cg-btn cg-btn-secondary" data-cg-reject-all>
-							<?php echo esc_html( $settings['reject_all_label'] ); ?>
-						</button>
 						<button type="button" class="cg-btn cg-btn-secondary" data-cg-save-prefs>
 							<?php echo esc_html( $settings['save_preferences_label'] ); ?>
+						</button>
+						<button type="button" class="cg-btn cg-btn-primary" data-cg-reject-all>
+							<?php echo esc_html( $settings['reject_all_label'] ); ?>
 						</button>
 						<button type="button" class="cg-btn cg-btn-primary" data-cg-accept-all>
 							<?php echo esc_html( $settings['accept_all_label'] ); ?>

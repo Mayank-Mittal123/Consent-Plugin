@@ -99,6 +99,22 @@ class Consent_Guard_Settings {
 				'enabled'    => true,
 			),
 			array(
+				'id'         => 'gtm',
+				'name'       => 'Google Tag Manager (GTM)',
+				'pattern'    => 'googletagmanager.com/gtm.js',
+				'match_type' => 'src_or_inline',
+				'category'   => 'analytics',
+				'enabled'    => true,
+			),
+			array(
+				'id'         => 'gtm-noscript',
+				'name'       => 'Google Tag Manager (Noscript Iframe)',
+				'pattern'    => 'googletagmanager.com/ns.html',
+				'match_type' => 'iframe',
+				'category'   => 'analytics',
+				'enabled'    => true,
+			),
+			array(
 				'id'         => 'hotjar',
 				'name'       => 'Hotjar',
 				'pattern'    => 'static.hotjar.com, _hjSettings',
@@ -152,7 +168,7 @@ class Consent_Guard_Settings {
 				'pattern'    => 'youtube.com/embed, youtube-nocookie.com/embed',
 				'match_type' => 'iframe',
 				'category'   => 'marketing',
-				'enabled'    => false,
+				'enabled'    => true,
 			),
 		);
 	}
@@ -203,7 +219,7 @@ class Consent_Guard_Settings {
 			'cat_preferences_title'    => __( 'Preferences', 'consent-guard' ),
 			'cat_preferences_desc'     => __( 'Remembers your site preferences such as language, region, and display settings.', 'consent-guard' ),
 			'cat_analytics_title'      => __( 'Analytics', 'consent-guard' ),
-			'cat_analytics_desc'       => __( 'Helps us understand how visitors interact with our website by collecting and reporting anonymized usage insights.', 'consent-guard' ),
+			'cat_analytics_desc'       => __( 'Helps us understand how visitors interact with our website by collecting and reporting aggregated usage insights.', 'consent-guard' ),
 			'cat_marketing_title'      => __( 'Marketing', 'consent-guard' ),
 			'cat_marketing_desc'       => __( 'Used to deliver relevant advertising, measure campaign performance, and limit how often you see an ad.', 'consent-guard' ),
 
@@ -220,9 +236,10 @@ class Consent_Guard_Settings {
 			'gcm_push_datalayer_event' => true,
 			'wp_consent_api_enabled'   => true,
 
-			// Audit Log.
+			// Audit Log & Proxy.
 			'audit_log_enabled'        => true,
 			'audit_log_retention_days' => 365,
+			'trusted_proxy_header'     => '',
 		);
 	}
 
@@ -757,6 +774,12 @@ class Consent_Guard_Settings {
 
 		if ( $is_tab_form || array_key_exists( 'audit_log_retention_days', $input ) ) {
 			$current['audit_log_retention_days'] = max( 7, min( 3650, absint( $input['audit_log_retention_days'] ?? 365 ) ) );
+		}
+
+		if ( $is_tab_form || array_key_exists( 'trusted_proxy_header', $input ) ) {
+			$allowed_headers                = array( '', 'HTTP_CF_CONNECTING_IP', 'HTTP_X_FORWARDED_FOR', 'HTTP_X_REAL_IP' );
+			$raw_header                     = isset( $input['trusted_proxy_header'] ) && is_scalar( $input['trusted_proxy_header'] ) ? strtoupper( trim( (string) $input['trusted_proxy_header'] ) ) : '';
+			$current['trusted_proxy_header'] = in_array( $raw_header, $allowed_headers, true ) ? $raw_header : '';
 		}
 
 		return $current;

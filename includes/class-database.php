@@ -195,6 +195,10 @@ class Consent_Guard_Database {
 	public static function maybe_upgrade() {
 		$installed = get_option( 'consent_guard_db_version', '' );
 		if ( CONSENT_GUARD_DB_VERSION !== $installed ) {
+			if ( false !== get_transient( 'consent_guard_upgrade_backoff' ) ) {
+				return;
+			}
+
 			global $wpdb;
 
 			// Preserve pre-upgrade consent_version in the historical policy registry before any changes.
@@ -202,7 +206,7 @@ class Consent_Guard_Database {
 
 			// Backfill legacy NULL occurred_at rows BEFORE dbDelta() alters the column to NOT NULL
 			// so MySQL strict mode (STRICT_TRANS_TABLES) does not fail with Error 1138.
-			$table = self::get_table_name();
+			$table  = self::get_table_name();
 			$exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
 			if ( $exists === $table ) {
 				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
@@ -215,10 +219,16 @@ class Consent_Guard_Database {
 
 			$upgraded = self::create_table();
 			if ( $upgraded ) {
+				delete_transient( 'consent_guard_upgrade_backoff' );
+				delete_option( 'consent_guard_schema_failed' );
 				// Safety backfill in case occurred_at was newly added during this upgrade.
 				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 				$wpdb->query( "UPDATE {$table} SET occurred_at = created_at WHERE occurred_at IS NULL OR occurred_at = '0000-00-00 00:00:00'" );
 				delete_transient( 'consent_guard_unsanitized_url_count' );
+			} else {
+				// Avoid re-running dbDelta() on every page load if schema verification keeps failing.
+				set_transient( 'consent_guard_upgrade_backoff', 1, 10 * MINUTE_IN_SECONDS );
+				update_option( 'consent_guard_schema_failed', time(), false );
 			}
 			if ( $upgraded && '' !== $installed ) {
 				// Best-effort cache invalidation so cached legacy frontend assets refresh cleanly after upgrade.
@@ -314,6 +324,12 @@ class Consent_Guard_Database {
 	 * @return string
 	 */
 	public static function get_client_ip() {
+		$default_headers   = array();
+		$configured_header = (string) Consent_Guard_Settings::get( 'trusted_proxy_header', '' );
+		if ( in_array( $configured_header, array( 'HTTP_CF_CONNECTING_IP', 'HTTP_X_FORWARDED_FOR', 'HTTP_X_REAL_IP' ), true ) ) {
+			$default_headers[] = $configured_header;
+		}
+
 		/**
 		 * Filter the list of trusted proxy headers checked before REMOTE_ADDR.
 		 *
@@ -321,7 +337,7 @@ class Consent_Guard_Database {
 		 *
 		 * @param string[] $headers Ordered list of $_SERVER keys to trust.
 		 */
-		$proxy_headers = apply_filters( 'consent_guard_trusted_proxy_headers', array() );
+		$proxy_headers = apply_filters( 'consent_guard_trusted_proxy_headers', $default_headers );
 		$candidates    = is_array( $proxy_headers ) ? $proxy_headers : array();
 		$candidates[]  = 'REMOTE_ADDR';
 
@@ -992,6 +1008,72 @@ class Consent_Guard_Database {
 			return true;
 		}
 		return false;
+	}
+
+	/**
+	 * Fetch audit log records matching one or more visitor Consent IDs (for WP Personal Data Exporter).
+	 *
+	 * @param string[] $consent_ids Consent IDs to query.
+	 * @param int      $page        1-based page number.
+	 * @param int      $per_page    Max records per page.
+	 * @return array
+	 */
+	public static function get_logs_by_consent_ids( array $consent_ids, $page = 1, $per_page = 100 ) {
+		global $wpdb;
+
+		$clean_ids = array();
+		foreach ( $consent_ids as $cid ) {
+			if ( is_string( $cid ) && preg_match( '/^[a-zA-Z0-9_-]{8,64}$/', $cid ) ) {
+				$clean_ids[] = $cid;
+			}
+		}
+		$clean_ids = array_values( array_unique( $clean_ids ) );
+		if ( empty( $clean_ids ) ) {
+			return array();
+		}
+
+		$table        = self::get_table_name();
+		$placeholders = implode( ', ', array_fill( 0, count( $clean_ids ), '%s' ) );
+		$per_page     = max( 1, min( 500, absint( $per_page ) ) );
+		$offset       = ( max( 1, absint( $page ) ) - 1 ) * $per_page;
+		$params       = array_merge( $clean_ids, array( $per_page, $offset ) );
+
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE consent_id IN ({$placeholders}) ORDER BY occurred_at DESC, id DESC LIMIT %d OFFSET %d", $params ), ARRAY_A );
+		return is_array( $rows ) ? $rows : array();
+	}
+
+	/**
+	 * Delete audit log records matching one or more visitor Consent IDs (for WP Personal Data Eraser).
+	 *
+	 * @param string[] $consent_ids Consent IDs to delete.
+	 * @return int|false Number of deleted rows, or false on DB error.
+	 */
+	public static function delete_logs_by_consent_ids( array $consent_ids ) {
+		global $wpdb;
+
+		$clean_ids = array();
+		foreach ( $consent_ids as $cid ) {
+			if ( is_string( $cid ) && preg_match( '/^[a-zA-Z0-9_-]{8,64}$/', $cid ) ) {
+				$clean_ids[] = $cid;
+			}
+		}
+		$clean_ids = array_values( array_unique( $clean_ids ) );
+		if ( empty( $clean_ids ) ) {
+			return 0;
+		}
+
+		$table        = self::get_table_name();
+		$placeholders = implode( ', ', array_fill( 0, count( $clean_ids ), '%s' ) );
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
+		$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE consent_id IN ({$placeholders})", $clean_ids ) );
+		if ( false === $deleted ) {
+			return false;
+		}
+		if ( (int) $deleted > 0 ) {
+			delete_transient( 'consent_guard_unsanitized_url_count' );
+		}
+		return (int) $deleted;
 	}
 
 	/**

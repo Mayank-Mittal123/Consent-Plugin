@@ -605,7 +605,7 @@ class Consent_Guard_REST_API {
 			$deduplicated ? 200 : 201
 		);
 		if ( method_exists( $response, 'header' ) ) {
-			$response->header( 'X-ConsentGuard-API-Version', defined( 'CONSENT_GUARD_VERSION' ) ? CONSENT_GUARD_VERSION : '1.1.2' );
+			$response->header( 'X-ConsentGuard-API-Version', defined( 'CONSENT_GUARD_VERSION' ) ? CONSENT_GUARD_VERSION : '1.1.3' );
 		}
 
 		return $response;
