@@ -56,7 +56,7 @@ class Consent_Guard_Integrations {
 	 */
 	public function output_google_consent_mode_default() {
 		$settings        = Consent_Guard_Settings::get_all();
-		$defaults        = Consent_Guard_Settings::get_default_consent_state();
+		$defaults        = Consent_Guard_Settings::get_default_consent_state( false );
 		$cookie_name     = Consent_Guard_Settings::sanitize_cookie_name( $settings['cookie_name'] );
 		$cookie_expiry   = max( 1, absint( $settings['cookie_expiry_days'] ) );
 		$consent_version = (string) $settings['consent_version'];

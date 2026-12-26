@@ -4,7 +4,7 @@ Tags: gdpr, ccpa, cookie consent, google consent mode, wp consent api, privacy
 Requires at least: 6.0
 Tested up to: 6.7
 Requires PHP: 7.4
-Stable tag: 1.1.1
+Stable tag: 1.1.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -53,6 +53,11 @@ ConsentGuard's prior blocker gates WordPress-enqueued scripts, server-rendered `
 No. Before saving any record to the consent audit log, ConsentGuard hashes the visitor IP with a site-specific cryptographic salt (`SHA-256`) and strips query strings, fragments, and credentials from recorded page URLs so personal data or tokens in URLs are never retained.
 
 == Changelog ==
+
+= 1.1.2 =
+* Database upgrade & performance: backfilled legacy NULL `occurred_at` rows before `dbDelta()` alters the column to `NOT NULL` (fixing MySQL 5.7+/8.0 strict-mode Error 1138 upgrades and preventing NULL rows from being dropped in CSV keyset pagination); cached `count_unsanitized_log_urls()` in a 1-hour transient (invalidated on sanitize/purge/clear/upgrade) to eliminate full-table `LIKE` scans on every admin tab load; cleaned up fallback rate-limit transients (`cg_rlf_*`) and URL count cache on uninstall.
+* Frontend scheduler, revocation & Multisite sync: fixed `ConsentGuard.retryCategory()` to reconstruct and re-fetch failed/timed-out external dependencies ahead of waiting dependents (with stale-event guards on replaced script elements); cleared revoked categories from `sessionGrantedCategories` and ran `cleanupRevokedTrackers()` before dispatching `consentGuardUpdated` to prevent spurious re-revocations and unintended page reloads; routed `async` scripts with explicit `data-consent-group`/`data-consent-depends-on` through the dependency queue; scoped `BroadcastChannel` cross-tab sync per site `cookieName` and `cookiePath`.
+* Script blocker, caching & REST hardening: stripped all leading/trailing C0 controls (`\x00`–`\x20`) and normalized WHATWG special-scheme slash counts (`https:/`, `https:///`) in URL matching; added nesting-depth tracking for `<template>` inert container skipping; derived frontend script self-exemption dynamically from `CONSENT_GUARD_URL`/`CONSENT_GUARD_PATH`; prevented per-request `Sec-GPC: 1` headers from poisoning full-page caches in CCPA mode; enforced same-origin validation on REST audit `page_url` (filterable via `consent_guard_allow_external_audit_page_url`); required non-empty patterns and deduplicated rule IDs in script rule sanitization; stripped `cg_sanitized` from log pagination links.
 
 = 1.1.1 =
 * Browser-equivalent tracking URL normalization: upgraded `Consent_Guard_Script_Blocker` to decode numeric character references directly via UTF-8 code points (fixing `&#13;`, `&#9;`, `&#10;`, and semicolon-less numeric refs), percent-decode hostnames (`%62` -> `b`), and normalize UTS #46 Unicode dot separators (`。`, `．`, `｡` -> `.`) on both `<script>` and `<iframe>` URLs without altering path/query parameters.

@@ -1139,7 +1139,7 @@ class Consent_Guard_Admin {
 						$pagination_base = add_query_arg(
 							'paged',
 							'%#%',
-							remove_query_arg( array( 'cg_notice', 'cg_deleted', 'paged' ) )
+							remove_query_arg( array( 'cg_notice', 'cg_deleted', 'cg_sanitized', 'paged' ) )
 						);
 						echo wp_kses_post(
 							paginate_links(

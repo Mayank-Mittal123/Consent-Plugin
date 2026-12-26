@@ -195,15 +195,30 @@ class Consent_Guard_Database {
 	public static function maybe_upgrade() {
 		$installed = get_option( 'consent_guard_db_version', '' );
 		if ( CONSENT_GUARD_DB_VERSION !== $installed ) {
+			global $wpdb;
+
 			// Preserve pre-upgrade consent_version in the historical policy registry before any changes.
 			Consent_Guard_Settings::record_known_consent_version( (string) Consent_Guard_Settings::get( 'consent_version', '1.0' ) );
+
+			// Backfill legacy NULL occurred_at rows BEFORE dbDelta() alters the column to NOT NULL
+			// so MySQL strict mode (STRICT_TRANS_TABLES) does not fail with Error 1138.
+			$table = self::get_table_name();
+			$exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
+			if ( $exists === $table ) {
+				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				$has_occurred = $wpdb->get_var( $wpdb->prepare( "SHOW COLUMNS FROM `{$table}` LIKE %s", 'occurred_at' ) );
+				if ( $has_occurred ) {
+					// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+					$wpdb->query( "UPDATE {$table} SET occurred_at = created_at WHERE occurred_at IS NULL OR occurred_at = '0000-00-00 00:00:00'" );
+				}
+			}
+
 			$upgraded = self::create_table();
 			if ( $upgraded ) {
-				global $wpdb;
-				$table = self::get_table_name();
-				// Backfill any legacy rows where occurred_at was NULL so chronological index sorting is consistent.
+				// Safety backfill in case occurred_at was newly added during this upgrade.
 				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 				$wpdb->query( "UPDATE {$table} SET occurred_at = created_at WHERE occurred_at IS NULL OR occurred_at = '0000-00-00 00:00:00'" );
+				delete_transient( 'consent_guard_unsanitized_url_count' );
 			}
 			if ( $upgraded && '' !== $installed ) {
 				// Best-effort cache invalidation so cached legacy frontend assets refresh cleanly after upgrade.
@@ -566,9 +581,20 @@ class Consent_Guard_Database {
 	 * Count legacy audit log rows whose stored page_url actually differs from its
 	 * sanitized representation (avoids false positives on legitimate `@` in paths).
 	 *
+	 * Results are cached in a short-lived transient to avoid full-table scans on
+	 * every admin page load.
+	 *
+	 * @param bool $force_refresh Bypass cached count when true.
 	 * @return int
 	 */
-	public static function count_unsanitized_log_urls() {
+	public static function count_unsanitized_log_urls( $force_refresh = false ) {
+		if ( ! $force_refresh ) {
+			$cached = get_transient( 'consent_guard_unsanitized_url_count' );
+			if ( false !== $cached && is_numeric( $cached ) ) {
+				return (int) $cached;
+			}
+		}
+
 		global $wpdb;
 		$table      = self::get_table_name();
 		$count      = 0;
@@ -600,6 +626,8 @@ class Consent_Guard_Database {
 				}
 			}
 		} while ( count( $rows ) === $batch_size );
+
+		set_transient( 'consent_guard_unsanitized_url_count', $count, HOUR_IN_SECONDS );
 
 		return $count;
 	}
@@ -727,6 +755,8 @@ class Consent_Guard_Database {
 				}
 			}
 		} while ( count( $rows ) === $batch_size );
+
+		delete_transient( 'consent_guard_unsanitized_url_count' );
 
 		return $updated;
 	}
@@ -934,6 +964,9 @@ class Consent_Guard_Database {
 		if ( false === $deleted ) {
 			return false;
 		}
+		if ( (int) $deleted > 0 ) {
+			delete_transient( 'consent_guard_unsanitized_url_count' );
+		}
 		return (int) $deleted;
 	}
 
@@ -948,12 +981,17 @@ class Consent_Guard_Database {
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		$result = $wpdb->query( "TRUNCATE TABLE {$table}" );
 		if ( false !== $result ) {
+			delete_transient( 'consent_guard_unsanitized_url_count' );
 			return true;
 		}
 		// Fallback for MySQL accounts without DROP privilege or SQLite without TRUNCATE.
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		$fallback = $wpdb->query( "DELETE FROM {$table}" );
-		return false !== $fallback;
+		if ( false !== $fallback ) {
+			delete_transient( 'consent_guard_unsanitized_url_count' );
+			return true;
+		}
+		return false;
 	}
 
 	/**

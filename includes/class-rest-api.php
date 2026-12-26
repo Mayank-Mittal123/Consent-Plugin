@@ -543,7 +543,7 @@ class Consent_Guard_REST_API {
 			return $consistency;
 		}
 
-		// Validate & sanitize optional page_url (strips query strings and fragments).
+		// Validate & sanitize optional page_url (strips query strings/fragments and enforces same-origin).
 		$page_url = '';
 		if ( array_key_exists( 'page_url', $payload ) && '' !== $payload['page_url'] && null !== $payload['page_url'] ) {
 			if ( ! is_string( $payload['page_url'] ) || strlen( $payload['page_url'] ) > 2000 ) {
@@ -552,6 +552,14 @@ class Consent_Guard_REST_API {
 			$sanitized_url = Consent_Guard_Database::sanitize_audit_url( $payload['page_url'] );
 			if ( '' === $sanitized_url ) {
 				return new WP_Error( 'consent_guard_invalid_url', __( 'Invalid page_url parameter.', 'consent-guard' ), array( 'status' => 400 ) );
+			}
+			$allow_external = (bool) apply_filters( 'consent_guard_allow_external_audit_page_url', false, $sanitized_url, $request );
+			if ( ! $allow_external ) {
+				$site_origin = $this->parse_normalized_origin( home_url(), false );
+				$url_origin  = $this->parse_normalized_origin( $sanitized_url, false );
+				if ( ! $this->origins_match( $url_origin, $site_origin ) ) {
+					return new WP_Error( 'consent_guard_invalid_url', __( 'Audit page_url must match this site origin.', 'consent-guard' ), array( 'status' => 400 ) );
+				}
 			}
 			$page_url = $sanitized_url;
 		}
@@ -597,7 +605,7 @@ class Consent_Guard_REST_API {
 			$deduplicated ? 200 : 201
 		);
 		if ( method_exists( $response, 'header' ) ) {
-			$response->header( 'X-ConsentGuard-API-Version', defined( 'CONSENT_GUARD_VERSION' ) ? CONSENT_GUARD_VERSION : '1.1.0' );
+			$response->header( 'X-ConsentGuard-API-Version', defined( 'CONSENT_GUARD_VERSION' ) ? CONSENT_GUARD_VERSION : '1.1.2' );
 		}
 
 		return $response;

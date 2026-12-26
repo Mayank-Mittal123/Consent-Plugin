@@ -89,7 +89,7 @@ class Consent_Guard_Frontend {
 				'complianceMode'     => (string) $settings['compliance_mode'],
 				'respectGpc'         => ! empty( $settings['respect_dnt_gpc'] ),
 				'reloadOnRevoke'     => ! empty( $settings['reload_on_revoke'] ),
-				'defaults'           => Consent_Guard_Settings::get_default_consent_state(),
+				'defaults'           => Consent_Guard_Settings::get_default_consent_state( false ),
 				'gcmEnabled'         => ! empty( $settings['gcm_enabled'] ),
 				'gcmAdsRedaction'    => ! empty( $settings['gcm_ads_data_redaction'] ),
 				'gcmPushEvent'       => ! empty( $settings['gcm_push_datalayer_event'] ),

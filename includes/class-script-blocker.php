@@ -337,7 +337,9 @@ class Consent_Guard_Script_Blocker {
 					continue;
 				}
 
-				$close_pos = $this->find_closing_tag( $html, $tag_name, $after_open );
+				$close_pos = ( 'template' === $tag_name )
+					? $this->find_matching_template_close( $html, $after_open )
+					: $this->find_closing_tag( $html, $tag_name, $after_open );
 				if ( null === $close_pos ) {
 					$output .= substr( $html, $lt );
 					break;
@@ -574,6 +576,68 @@ class Consent_Guard_Script_Blocker {
 	}
 
 	/**
+	 * Find the matching closing `</template>` tag accounting for nested `<template>`
+	 * elements and HTML comments.
+	 *
+	 * @param string $html   Full HTML string.
+	 * @param int    $offset Search start offset (immediately after outer `<template>`).
+	 * @return array|null Array with start_pos and end_pos, or null if unclosed.
+	 */
+	private function find_matching_template_close( $html, $offset ) {
+		$len   = strlen( $html );
+		$pos   = $offset;
+		$depth = 1;
+
+		while ( $pos < $len && $depth > 0 ) {
+			$lt = strpos( $html, '<', $pos );
+			if ( false === $lt ) {
+				return null;
+			}
+
+			// Skip HTML comments inside template content.
+			if ( 0 === substr_compare( $html, '<!--', $lt, 4 ) ) {
+				$end_comment = strpos( $html, '-->', $lt + 4 );
+				if ( false === $end_comment ) {
+					return null;
+				}
+				$pos = $end_comment + 3;
+				continue;
+			}
+
+			// Nested opening <template ...>.
+			if ( preg_match( '/\G<template(?=[\s\/>]|$)/i', $html, $m, 0, $lt ) ) {
+				$nested_open = $this->parse_opening_tag( $html, $lt, 8 );
+				if ( null === $nested_open ) {
+					return null;
+				}
+				if ( ! $nested_open['self_closing'] ) {
+					++$depth;
+				}
+				$pos = $nested_open['end_pos'];
+				continue;
+			}
+
+			// Closing </template ...>.
+			if ( preg_match( '/\G<\/template(?=[\s\/>])[^>]*>/i', $html, $m, 0, $lt ) ) {
+				--$depth;
+				$end_pos = $lt + strlen( $m[0] );
+				if ( 0 === $depth ) {
+					return array(
+						'start_pos' => $lt,
+						'end_pos'   => $end_pos,
+					);
+				}
+				$pos = $end_pos;
+				continue;
+			}
+
+			$pos = $lt + 1;
+		}
+
+		return null;
+	}
+
+	/**
 	 * Convert a Unicode code point into its UTF-8 string representation.
 	 *
 	 * @param int $code Unicode scalar value.
@@ -638,14 +702,14 @@ class Consent_Guard_Script_Blocker {
 	private function normalize_url_for_matching( $value ) {
 		$decoded = $this->decode_attribute_value( $value );
 		$no_tabs = str_replace( array( "\t", "\r", "\n" ), '', $decoded );
-		$trimmed = trim( $no_tabs, " \t\n\r\0\x0B" );
-
-		if ( '' === $trimmed ) {
+		// WHATWG URL Standard strips all leading and trailing C0 controls (U+0000..U+001F) and space (U+0020).
+		$trimmed = preg_replace( '/^[\x00-\x20]+|[\x00-\x20]+$/', '', $no_tabs );
+		if ( ! is_string( $trimmed ) || '' === $trimmed ) {
 			return '';
 		}
 
-		// Normalize special-scheme authority (http:, https:, or scheme-relative //) host component.
-		if ( preg_match( '/^((?:https?:)?)[\/\\\\]{2}([^\/\\\\?#]+)(.*)$/i', $trimmed, $m ) ) {
+		// Normalize special-scheme authority: http:/+, https:/+, or scheme-relative //{2,} (with / or \).
+		if ( preg_match( '/^(https?:)[\/\\\\]+([^\/\\\\?#]+)(.*)$/i', $trimmed, $m ) || preg_match( '/^()[\/\\\\]{2,}([^\/\\\\?#]+)(.*)$/', $trimmed, $m ) ) {
 			$scheme_prefix = strtolower( $m[1] );
 			$authority     = $m[2];
 			$rest          = $m[3];
@@ -1008,6 +1072,15 @@ class Consent_Guard_Script_Blocker {
 			$src = $attrs_by_key['src']['value'];
 			if ( false !== stripos( $src, 'consent-guard/assets/js/frontend.js' ) ) {
 				return true;
+			}
+			if ( defined( 'CONSENT_GUARD_URL' ) && false !== stripos( $src, CONSENT_GUARD_URL . 'assets/js/frontend.js' ) ) {
+				return true;
+			}
+			if ( defined( 'CONSENT_GUARD_PATH' ) ) {
+				$plugin_dir = basename( rtrim( CONSENT_GUARD_PATH, '/\\' ) );
+				if ( '' !== $plugin_dir && false !== stripos( $src, $plugin_dir . '/assets/js/frontend.js' ) ) {
+					return true;
+				}
 			}
 		}
 

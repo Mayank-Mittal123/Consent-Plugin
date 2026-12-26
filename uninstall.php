@@ -32,8 +32,9 @@ function consent_guard_uninstall_single_site() {
 		delete_option( 'consent_guard_known_versions' );
 		delete_option( 'cg_rl_gc_last' );
 		delete_option( 'cg_rl_gc_cursor' );
+		delete_transient( 'consent_guard_unsanitized_url_count' );
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-		$wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE 'cg\_rlb\_%'" );
+		$wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE 'cg\_rlb\_%' OR option_name LIKE '\_transient\_cg\_rlf\_%' OR option_name LIKE '\_transient\_timeout\_cg\_rlf\_%'" );
 		wp_clear_scheduled_hook( 'consent_guard_purge_old_logs' );
 	}
 }

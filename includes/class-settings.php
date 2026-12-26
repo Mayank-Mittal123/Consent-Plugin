@@ -361,9 +361,14 @@ class Consent_Guard_Settings {
 	 * GDPR and Dual mode require opt-in (non-essential default denied).
 	 * CCPA-only mode defaults non-essential to granted unless opted out (or GPC enabled).
 	 *
+	 * Pass `$include_request_gpc = false` when embedding defaults into page-cacheable
+	 * HTML/JS so a single visitor's `Sec-GPC: 1` header never poisons full-page caches
+	 * (client JS applies `navigator.globalPrivacyControl` per visitor).
+	 *
+	 * @param bool $include_request_gpc Whether to apply current request's HTTP Sec-GPC header.
 	 * @return array
 	 */
-	public static function get_default_consent_state() {
+	public static function get_default_consent_state( $include_request_gpc = true ) {
 		$mode = self::get( 'compliance_mode', 'both' );
 
 		if ( 'ccpa' === $mode ) {
@@ -371,7 +376,7 @@ class Consent_Guard_Settings {
 				'necessary'   => true,
 				'preferences' => true,
 				'analytics'   => true,
-				'marketing'   => ! self::is_gpc_active(),
+				'marketing'   => $include_request_gpc ? ! self::is_gpc_active() : true,
 			);
 		}
 
@@ -681,22 +686,32 @@ class Consent_Guard_Settings {
 			if ( ! empty( $input['script_rules'] ) && is_array( $input['script_rules'] ) ) {
 				$allowed_types      = array( 'src_or_inline', 'handle', 'iframe' );
 				$allowed_categories = array( 'preferences', 'analytics', 'marketing' );
+				$seen_ids           = array();
 
 				foreach ( $input['script_rules'] as $index => $rule ) {
 					if ( ! is_array( $rule ) ) {
 						continue;
 					}
 					$name    = isset( $rule['name'] ) && is_scalar( $rule['name'] ) ? sanitize_text_field( (string) $rule['name'] ) : '';
-					$pattern = isset( $rule['pattern'] ) && is_scalar( $rule['pattern'] ) ? sanitize_text_field( (string) $rule['pattern'] ) : '';
-					if ( '' === $name && '' === $pattern ) {
+					$pattern = isset( $rule['pattern'] ) && is_scalar( $rule['pattern'] ) ? trim( sanitize_text_field( (string) $rule['pattern'] ) ) : '';
+					if ( '' === $pattern ) {
 						continue;
 					}
-					$rule_id           = ! empty( $rule['id'] ) && is_scalar( $rule['id'] ) ? sanitize_key( (string) $rule['id'] ) : 'rule-' . absint( $index ) . '-' . wp_rand( 100, 999 );
-					$raw_match_type    = isset( $rule['match_type'] ) && is_scalar( $rule['match_type'] ) ? (string) $rule['match_type'] : 'src_or_inline';
-					$raw_category      = isset( $rule['category'] ) && is_scalar( $rule['category'] ) ? (string) $rule['category'] : 'analytics';
-					$match_type        = in_array( $raw_match_type, $allowed_types, true ) ? $raw_match_type : 'src_or_inline';
-					$category          = in_array( $raw_category, $allowed_categories, true ) ? $raw_category : 'analytics';
-					$sanitized_rules[] = array(
+					$rule_id = ! empty( $rule['id'] ) && is_scalar( $rule['id'] ) ? sanitize_key( (string) $rule['id'] ) : 'rule-' . absint( $index ) . '-' . wp_rand( 100, 999 );
+					if ( '' === $rule_id || isset( $seen_ids[ $rule_id ] ) ) {
+						$suffix = 1;
+						$base   = '' !== $rule_id ? $rule_id : 'rule-' . absint( $index );
+						while ( isset( $seen_ids[ $base . '-' . $suffix ] ) ) {
+							++$suffix;
+						}
+						$rule_id = $base . '-' . $suffix;
+					}
+					$seen_ids[ $rule_id ] = true;
+					$raw_match_type       = isset( $rule['match_type'] ) && is_scalar( $rule['match_type'] ) ? (string) $rule['match_type'] : 'src_or_inline';
+					$raw_category         = isset( $rule['category'] ) && is_scalar( $rule['category'] ) ? (string) $rule['category'] : 'analytics';
+					$match_type           = in_array( $raw_match_type, $allowed_types, true ) ? $raw_match_type : 'src_or_inline';
+					$category             = in_array( $raw_category, $allowed_categories, true ) ? $raw_category : 'analytics';
+					$sanitized_rules[]    = array(
 						'id'         => $rule_id,
 						'name'       => $name ? $name : $pattern,
 						'pattern'    => $pattern,

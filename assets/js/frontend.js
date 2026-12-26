@@ -32,6 +32,7 @@
 	// Centralized ordered script execution scheduler state.
 	var orderedQueue = [];
 	var pendingExternalJobs = [];
+	var failedExternalJobs = [];
 	var failedDependencyScopes = {};
 	var schedulerRunning = false;
 
@@ -763,12 +764,22 @@
 							jobScopes.push('id:' + jobId);
 						}
 
+						var savedAttrs = [];
+						for (var ai = 0; ai < ph.attributes.length; ai++) {
+							var aName = ph.attributes[ai].name;
+							if (aName !== 'data-consent-executed' && aName !== 'data-consent-queued') {
+								savedAttrs.push({ name: aName, value: ph.attributes[ai].value });
+							}
+						}
+
 						var job = {
 							category: jobCat,
 							group: jobGroup,
 							src: scriptSrc,
 							scopes: jobScopes,
 							scriptEl: scriptEl,
+							savedAttrs: savedAttrs,
+							nonce: ph.nonce || '',
 							revoked: false,
 							status: 'pending',
 							timer: null
@@ -781,8 +792,24 @@
 							}
 						}
 
+						function removeFailed() {
+							var idx = failedExternalJobs.indexOf(job);
+							if (idx !== -1) {
+								failedExternalJobs.splice(idx, 1);
+							}
+						}
+
+						function scopeHasOtherFailedJob(scope) {
+							for (var f = 0; f < failedExternalJobs.length; f++) {
+								if (failedExternalJobs[f].scopes.indexOf(scope) !== -1) {
+									return true;
+								}
+							}
+							return false;
+						}
+
 						function onLoadSuccess() {
-							if (job.status === 'loaded') {
+							if (job.status === 'loaded' || job.status === 'retried') {
 								return;
 							}
 							job.status = 'loaded';
@@ -791,15 +818,18 @@
 								job.timer = null;
 							}
 							removePending();
+							removeFailed();
 							// Clear any prior timeout/failure marker on these scopes (supports late load recovery).
 							for (var s = 0; s < job.scopes.length; s++) {
-								delete failedDependencyScopes[job.scopes[s]];
+								if (!scopeHasOtherFailedJob(job.scopes[s])) {
+									delete failedDependencyScopes[job.scopes[s]];
+								}
 							}
 							drainOrderedQueue();
 						}
 
 						function onLoadFailure(status) {
-							if (job.status === 'loaded' || job.status === 'error') {
+							if (job.status === 'loaded' || job.status === 'error' || job.status === 'retried') {
 								return;
 							}
 							if (status === 'timeout' && job.status !== 'pending') {
@@ -811,6 +841,9 @@
 								job.timer = null;
 							}
 							removePending();
+							if (failedExternalJobs.indexOf(job) === -1) {
+								failedExternalJobs.push(job);
+							}
 							for (var s = 0; s < job.scopes.length; s++) {
 								failedDependencyScopes[job.scopes[s]] = {
 									status: status,
@@ -876,8 +909,9 @@
 			var hasSrc = !!placeholder.getAttribute('data-consent-src');
 			var isAsync = hasSrc && (placeholder.hasAttribute('async') || placeholder.getAttribute('data-consent-async') === 'true');
 			var isModule = (placeholder.getAttribute('data-consent-original-type') || '').toLowerCase() === 'module';
+			var hasExplicitDeps = !!((placeholder.getAttribute('data-consent-group') || '').trim() || (placeholder.getAttribute('data-consent-depends-on') || '').trim());
 
-			if (isAsync && !isModule) {
+			if (isAsync && !isModule && !hasExplicitDeps) {
 				asyncScripts.push(placeholder);
 			} else {
 				placeholder.setAttribute('data-consent-queued', 'true');
@@ -1112,8 +1146,14 @@
 		}
 	}
 
-	function applyConsent(categories, isUserAction, forceGcmSync) {
+	function applyConsent(categories, isUserAction, forceGcmSync, revokedCategories) {
 		state.categories = normalizeCategories(categories);
+
+		if (revokedCategories && revokedCategories.length > 0) {
+			for (var r = 0; r < revokedCategories.length; r++) {
+				delete sessionGrantedCategories[revokedCategories[r]];
+			}
+		}
 
 		for (var i = 0; i < CATEGORIES.length; i++) {
 			var cat = CATEGORIES[i];
@@ -1133,6 +1173,11 @@
 		runConsentCallbacks();
 		syncModalCheckboxes();
 		renderStatusWidgets();
+
+		if (revokedCategories && revokedCategories.length > 0) {
+			cleanupRevokedTrackers(revokedCategories);
+		}
+
 		dispatchConsentEvent();
 	}
 
@@ -1172,11 +1217,7 @@
 
 		writeCookie(cfg.cookieName || 'consent_guard_consent', cookiePayload, cfg.cookieExpiryDays || 180);
 		broadcastConsentSync();
-		applyConsent(normalized, !options.silent, false);
-
-		if (revokedCategories.length > 0) {
-			cleanupRevokedTrackers(revokedCategories);
-		}
+		applyConsent(normalized, !options.silent, false, revokedCategories);
 
 		hideBanner();
 		closeModal();
@@ -1245,14 +1286,11 @@
 			state.action = saved.action;
 			state.hasExplicitConsent = true;
 
-			applyConsent(saved.categories, false, true);
+			applyConsent(saved.categories, false, true, revoked);
 			hideBanner();
 
-			if (revoked.length > 0) {
-				cleanupRevokedTrackers(revoked);
-				if (cfg.reloadOnRevoke) {
-					window.location.reload();
-				}
+			if (revoked.length > 0 && cfg.reloadOnRevoke) {
+				window.location.reload();
 			}
 		} else if (state.hasExplicitConsent) {
 			// Cookie was cleared, invalidated, or expired in another tab: revert to safe defaults
@@ -1263,14 +1301,11 @@
 			state.timestamp = 0;
 			state.action = '';
 			clearSyncStorageSignal();
-			applyConsent(defaults, false, true);
+			applyConsent(defaults, false, true, revokedAll);
 			showBanner();
 
-			if (revokedAll.length > 0) {
-				cleanupRevokedTrackers(revokedAll);
-				if (cfg.reloadOnRevoke) {
-					window.location.reload();
-				}
+			if (revokedAll.length > 0 && cfg.reloadOnRevoke) {
+				window.location.reload();
 			}
 		}
 	}
@@ -1278,7 +1313,7 @@
 	function setupCrossTabSync() {
 		if (typeof BroadcastChannel === 'function') {
 			try {
-				syncChannel = new BroadcastChannel(SYNC_CHANNEL_NAME);
+				syncChannel = new BroadcastChannel(getSyncStorageKey());
 				syncChannel.addEventListener('message', function (e) {
 					if (e && e.data && e.data.source === tabInstanceId) {
 						return;
@@ -1839,9 +1874,82 @@
 				return;
 			}
 			var key = categoryOrGroup.trim();
+			var matchScopes = ['cat:' + key, 'group:' + key, 'id:' + key];
+
 			delete failedDependencyScopes['cat:' + key];
 			delete failedDependencyScopes['group:' + key];
 			delete failedDependencyScopes['id:' + key];
+
+			var toRetry = [];
+			var remainingFailed = [];
+			for (var i = 0; i < failedExternalJobs.length; i++) {
+				var job = failedExternalJobs[i];
+				var matches = false;
+				for (var s = 0; s < matchScopes.length; s++) {
+					if (job.scopes.indexOf(matchScopes[s]) !== -1) {
+						matches = true;
+						break;
+					}
+				}
+				if (matches) {
+					toRetry.push(job);
+				} else {
+					remainingFailed.push(job);
+				}
+			}
+			failedExternalJobs = remainingFailed;
+
+			// Reconstruct and prepend failed external scripts ahead of waiting dependents.
+			var retryPlaceholders = [];
+			for (var r = 0; r < toRetry.length; r++) {
+				var failedJob = toRetry[r];
+				failedJob.status = 'retried';
+				// Also clear all scopes belonging to the retried job if no other failed job holds them.
+				for (var fs = 0; fs < failedJob.scopes.length; fs++) {
+					var sc = failedJob.scopes[fs];
+					var heldByOther = false;
+					for (var rf = 0; rf < failedExternalJobs.length; rf++) {
+						if (failedExternalJobs[rf].scopes.indexOf(sc) !== -1) {
+							heldByOther = true;
+							break;
+						}
+					}
+					if (!heldByOther) {
+						delete failedDependencyScopes[sc];
+					}
+				}
+
+				if (!hasCategoryConsent(state.categories, failedJob.category)) {
+					continue;
+				}
+
+				var retryPh = document.createElement('script');
+				for (var ai = 0; ai < failedJob.savedAttrs.length; ai++) {
+					retryPh.setAttribute(failedJob.savedAttrs[ai].name, failedJob.savedAttrs[ai].value);
+				}
+				retryPh.setAttribute('type', 'text/plain');
+				retryPh.setAttribute('data-consent-category', failedJob.category);
+				retryPh.setAttribute('data-consent-src', failedJob.src);
+				retryPh.setAttribute('data-consent-queued', 'true');
+				if (failedJob.nonce && !retryPh.nonce) {
+					retryPh.nonce = failedJob.nonce;
+				}
+
+				if (failedJob.scriptEl && failedJob.scriptEl.parentNode) {
+					failedJob.scriptEl.parentNode.replaceChild(retryPh, failedJob.scriptEl);
+				} else {
+					var target = document.head || document.body || document.documentElement;
+					if (target) {
+						target.appendChild(retryPh);
+					}
+				}
+				retryPlaceholders.push(retryPh);
+			}
+
+			if (retryPlaceholders.length > 0) {
+				orderedQueue = retryPlaceholders.concat(orderedQueue);
+			}
+
 			enqueueBlockedScripts(state.categories);
 		}
 	};
