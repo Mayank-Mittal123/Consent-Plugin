@@ -524,6 +524,25 @@ class Consent_Guard_Settings {
 	}
 
 	/**
+	 * Return the permitted future clock-skew tolerance (in seconds) when validating
+	 * client-written consent cookie timestamps against server or local time.
+	 *
+	 * Defaults to 24 hours (`DAY_IN_SECONDS`) so visitors with fast device clocks
+	 * are not treated as having no consent while the browser enforces cookie expiry.
+	 *
+	 * @return int
+	 */
+	public static function get_cookie_clock_skew_seconds() {
+		$default = defined( 'DAY_IN_SECONDS' ) ? DAY_IN_SECONDS : 86400;
+		/**
+		 * Filter the permitted future clock-skew tolerance (in seconds) for consent cookies.
+		 *
+		 * @param int $seconds Permitted future clock skew in seconds.
+		 */
+		return max( 0, (int) apply_filters( 'consent_guard_cookie_clock_skew_seconds', $default ) );
+	}
+
+	/**
 	 * Read and strictly validate the visitor's consent cookie.
 	 *
 	 * Fails closed (returns null) if ID, version, timestamp, expiration, or
@@ -556,7 +575,7 @@ class Consent_Guard_Settings {
 			return null;
 		}
 
-		// Validate timestamp is an integer within the configured expiry window (with small clock-skew allowance).
+		// Validate timestamp is an integer within the configured expiry window (with clock-skew allowance).
 		if ( ! isset( $decoded['timestamp'] ) || ! is_int( $decoded['timestamp'] ) || $decoded['timestamp'] <= 0 ) {
 			return null;
 		}
@@ -564,7 +583,8 @@ class Consent_Guard_Settings {
 		$now         = time();
 		$expiry_days = max( 1, absint( self::get( 'cookie_expiry_days', 180 ) ) );
 		$max_age     = $expiry_days * DAY_IN_SECONDS;
-		if ( $decoded['timestamp'] > ( $now + 300 ) || ( $now - $decoded['timestamp'] ) > $max_age ) {
+		$future_skew = self::get_cookie_clock_skew_seconds();
+		if ( $decoded['timestamp'] > ( $now + $future_skew ) || ( $now - $decoded['timestamp'] ) > $max_age ) {
 			return null;
 		}
 

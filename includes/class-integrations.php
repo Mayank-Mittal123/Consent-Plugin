@@ -68,6 +68,7 @@ class Consent_Guard_Integrations {
 		$config = array(
 			'cookieName'       => $cookie_name,
 			'cookieExpiryDays' => $cookie_expiry,
+			'clockSkewSeconds' => Consent_Guard_Settings::get_cookie_clock_skew_seconds(),
 			'consentVersion'   => $consent_version,
 			'waitForUpdate'    => $wait_for_update,
 			'adsRedaction'     => $ads_redaction,
@@ -115,7 +116,8 @@ class Consent_Guard_Integrations {
 		}
 		var nowSec = Math.floor(Date.now() / 1000);
 		var maxAgeSec = (cfg.cookieExpiryDays || 180) * 86400;
-		if (saved.timestamp > nowSec + 300 || (nowSec - saved.timestamp) > maxAgeSec) {
+		var skewSec = (typeof cfg.clockSkewSeconds === 'number' && cfg.clockSkewSeconds >= 0) ? cfg.clockSkewSeconds : 86400;
+		if (saved.timestamp > nowSec + skewSec || (nowSec - saved.timestamp) > maxAgeSec) {
 			return false;
 		}
 		var cats = saved.categories;

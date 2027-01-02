@@ -1,14 +1,14 @@
 === ConsentGuard — GDPR & CCPA Cookie Consent ===
 Contributors: mayankmittal123
-Tags: gdpr, ccpa, cookie consent, google consent mode, wp consent api, privacy
+Tags: gdpr, ccpa, cookie consent, google consent mode, wp consent api
 Requires at least: 6.0
 Tested up to: 6.9
 Requires PHP: 8.1
-Stable tag: 1.1.6
+Stable tag: 1.1.7
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-GDPR & CCPA cookie consent management tools with granular categories, prior script blocking, Google Consent Mode v2, WP Consent API compatibility, and a pseudonymized consent audit log.
+GDPR & CCPA cookie consent banner with prior script blocking, Google Consent Mode v2, WP Consent API support, and a pseudonymized audit log.
 
 == Description ==
 
@@ -28,7 +28,7 @@ Source & Issue Tracker: https://github.com/Mayank-Mittal123/Consent-Plugin
 
 == Installation ==
 
-1. Upload `consent-guard-v1.1.6.zip` (which extracts into the stable `consent-guard/` plugin directory) via **Plugins > Add New > Upload Plugin** in your WordPress admin dashboard, or extract the `consent-guard` folder into `/wp-content/plugins/`.
+1. Upload `consent-guard-v1.1.7.zip` (which extracts into the stable `consent-guard/` plugin directory) via **Plugins > Add New > Upload Plugin** in your WordPress admin dashboard, or extract the `consent-guard` folder into `/wp-content/plugins/`.
 2. Activate **ConsentGuard** through the **Plugins** menu.
 3. Navigate to **ConsentGuard** in the WordPress admin sidebar to customize your banner, script blocking rules, and integrations.
 
@@ -51,13 +51,21 @@ Add `type="text/plain"` and `data-consent-category="analytics"` (or `preferences
 
 = What are the script-blocking coverage and withdrawal boundaries? =
 
-ConsentGuard's prior blocker gates WordPress-enqueued scripts, server-rendered `<script>` tags, standard and lazy-loaded `<iframe>` tags (`src`, `srcdoc`, `data-src`, `data-lazy-src`, `data-litespeed-src`, including `<noscript>` tracking iframes), matching tracking `<img>` and `<picture><source>` pixels (`src`, `srcset`, `data-srcset`), third-party `<link rel="preload|prefetch|preconnect|dns-prefetch">` resource hints, HTML fragments, and dynamically inserted elements carrying `data-consent-category` or registered via `window.ConsentGuard.loadScript()`. Arbitrary unmarked scripts injected at runtime by third-party code, direct fetch/beacon calls, or server-side trackers cannot be universally intercepted by client-side DOM observation alone and should be governed via Google Consent Mode v2 triggers inside GTM or registered through `ConsentGuard.loadScript()` / `ConsentGuard.onConsent()`. On withdrawal, ConsentGuard invokes provider-specific revocation hooks (GA4 `ga-disable-*`, Meta `fbq('consent', 'revoke')`, Clarity `clarity('consent', false)`, TikTok `ttq.revokeConsent()` — and coordinates external opt-outs via `ConsentGuard.setExternalProviderOptOut()` and the cancelable `consentGuardBeforeProviderRestore` event), clears accessible first-party tracker cookies across all parent domain suffixes (including multi-label TLDs like `.co.in` and `.co.uk`) and storage keys, synchronizes across open tabs, and reloads the page by default (`reload_on_revoke`). Note that already-in-flight network requests, already-running third-party JS timers, and `HttpOnly`/third-party cookies cannot be universally halted without a page reload.
+ConsentGuard's prior blocker gates WordPress-enqueued scripts, server-rendered `<script>` tags, standard and lazy-loaded `<iframe>` tags (`src`, `srcdoc`, `data-src`, `data-lazy-src`, `data-litespeed-src`, including `<noscript>` tracking iframes), matching tracking `<img>` and `<picture><source>` pixels (`src`, `srcset`, `data-srcset`), third-party `<link rel="preload|prefetch|preconnect|dns-prefetch">` resource hints, HTML fragments, and dynamically inserted elements carrying `data-consent-category` or registered via `window.ConsentGuard.loadScript()`. Arbitrary unmarked scripts injected at runtime by third-party code, direct fetch/beacon calls, or server-side trackers cannot be universally intercepted by client-side DOM observation alone and should be governed via Google Consent Mode v2 triggers inside GTM or registered through `ConsentGuard.loadScript()` / `ConsentGuard.onConsent()`. On withdrawal, ConsentGuard invokes provider-specific revocation hooks (GA4 `ga-disable-*`, Meta `fbq('consent', 'revoke')`, Clarity `clarity('consent', false)`, TikTok `ttq.revokeConsent()`, Pinterest `pintrk('setconsent', false)`, Bing UET `uetq.push('consent', 'update', ...)`, Reddit `rdt('disableFirstPartyCookies')` — and coordinates external opt-outs via `ConsentGuard.setExternalProviderOptOut()` and the cancelable `consentGuardBeforeProviderRestore` event), clears accessible first-party tracker cookies across all parent domain suffixes (including multi-label TLDs like `.co.in` and `.co.uk`) and storage keys, synchronizes across open tabs, and reloads the page by default (`reload_on_revoke`). Note that already-in-flight network requests, already-running third-party JS timers, and `HttpOnly`/third-party cookies cannot be universally halted without a page reload.
 
 = Does ConsentGuard store raw visitor IP addresses or URL query parameters? =
 
 No. Before saving any record to the consent audit log, ConsentGuard computes a salted SHA-256 pseudonymized hash of the visitor IP and User-Agent and strips query strings, fragments, and credentials from recorded page URLs so raw IPs and URL tokens are never retained.
 
 == Changelog ==
+
+= 1.1.7 =
+* Rate limiter & database scalability: moved SQL rate-limit counters off `wp_options` into a dedicated indexed `cg_rate_limits` table with hourly WP-Cron bulk cleanup and portable MySQL/SQLite `ESCAPE '!'` cleanup of any legacy `cg_rlb_*` rows, eliminating `wp_options` bloat and synchronous GC latency spikes inside REST requests.
+* MySQL 8.0+ strict-mode upgrade & CSV future-proofing: replaced `occurred_at = '0000-00-00 00:00:00'` with `CAST(occurred_at AS CHAR) = '0000-00-00 00:00:00'` in `maybe_upgrade()` to prevent MySQL 8.0+ Error 1525 failures; switched `fputcsv()` escape parameter to `''` for strict RFC 4180 and future PHP 9.0 compliance.
+* WP Consent API & Multisite isolation: raised frontend script enqueue priority to 20 and added late `window.load` re-sync in `frontend.js` to prevent `wp-consent-api` load-order races; site-scoped linked user Consent IDs per Multisite blog (`update_user_option()` / `delete_user_option()` and blog-prefixed uninstall cleanup); registered WordPress Personal Data Exporter and Eraser filters unconditionally for WP-CLI and cron contexts.
+* Prior blocking & revocation fixes: preserved real lazy-loaded pixel URLs when `src` holds a `data:` or `about:blank` placeholder; matched origin-only `<link rel="preconnect|dns-prefetch">` hints against path-qualified rule hosts while skipping generic multi-purpose hosts; adopted WHATWG HTML5 `srcset` parsing to support URLs containing commas; extended `MutationObserver` and non-reload revocation handling to gated `<img>`, `<source>`, and `<link>` elements; added Pinterest, Bing UET, Snapchat, X, and Reddit cookie/storage cleanup and revocation/restoration hooks.
+* REST API, clock-skew & proxy hardening: required same-origin `Origin` or `Referer` headers on `/consent-guard/v1/log` (opt-in `consent_guard_allow_missing_origin` filter) and pre-validated `consent_id` before allocating rate-limit buckets; widened consent cookie future clock-skew tolerance to 24 hours (`consent_guard_cookie_clock_skew_seconds` filter) and returned `server_time` in REST responses; added dual-stack IPv4-mapped IPv6 (`::ffff:`) CIDR matching and `HTTP_X_REAL_IP` admin checklist detection.
+* Frontend UI, WCAG 2.1 AA & WordPress.org compliance: fixed `.cg-iframe-placeholder .cg-btn-primary` CSS scoping and `#cg-modal-backdrop` `z-index` layering above `#cg-banner`; eliminated duplicate `<label>` elements on category switches, linked descriptions via `aria-describedby`, added `@media (prefers-reduced-motion: reduce)`, and derived borders/surfaces/switch tracks from `--cg-text` for custom dark themes; re-validated admin live preview hex colors; removed unused `SYNC_CHANNEL_NAME` and `data-consent-defer`; added `index.php` silence files; trimmed `readme.txt` to 5 tags and a ≤150-character short description; resynchronized `languages/consent-guard.pot`.
 
 = 1.1.6 =
 * Added default rules for the Bing UET, Pinterest, Snapchat, X and Reddit tags (merged into existing installs), plus Vimeo and Google Maps embeds (new installs, or after resetting rules).

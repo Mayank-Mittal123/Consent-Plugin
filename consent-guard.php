@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name:       ConsentGuard — GDPR & CCPA Cookie Consent
- * Description:       GDPR & CCPA cookie consent management tools with granular categories, prior script blocking, Google Consent Mode v2, WP Consent API compatibility, and a pseudonymized consent audit log.
- * Version:           1.1.6
+ * Description:       GDPR & CCPA cookie consent banner with prior script blocking, Google Consent Mode v2, WP Consent API support, and a pseudonymized audit log.
+ * Version:           1.1.7
  * Requires at least: 6.0
  * Requires PHP:      8.1
  * Author:            9heaven
@@ -19,13 +19,13 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'CONSENT_GUARD_VERSION', '1.1.6' );
+define( 'CONSENT_GUARD_VERSION', '1.1.7' );
 define( 'CONSENT_GUARD_MIN_PHP', '8.1' );
 define( 'CONSENT_GUARD_FILE', __FILE__ );
 define( 'CONSENT_GUARD_PATH', plugin_dir_path( __FILE__ ) );
 define( 'CONSENT_GUARD_URL', plugin_dir_url( __FILE__ ) );
 define( 'CONSENT_GUARD_BASENAME', plugin_basename( __FILE__ ) );
-define( 'CONSENT_GUARD_DB_VERSION', '1.1.6' );
+define( 'CONSENT_GUARD_DB_VERSION', '1.1.7' );
 
 /**
  * Display an admin notice when the server PHP version is below the minimum requirement.
@@ -76,6 +76,9 @@ function consent_guard_activate_single_site() {
 
 	if ( ! wp_next_scheduled( 'consent_guard_purge_old_logs' ) ) {
 		wp_schedule_event( time() + HOUR_IN_SECONDS, 'daily', 'consent_guard_purge_old_logs' );
+	}
+	if ( ! wp_next_scheduled( 'consent_guard_cleanup_rate_limits' ) ) {
+		wp_schedule_event( time() + HOUR_IN_SECONDS, 'hourly', 'consent_guard_cleanup_rate_limits' );
 	}
 }
 
@@ -134,6 +137,7 @@ add_action( 'wp_initialize_site', 'consent_guard_on_initialize_site', 20 );
  */
 function consent_guard_deactivate_single_site() {
 	wp_clear_scheduled_hook( 'consent_guard_purge_old_logs' );
+	wp_clear_scheduled_hook( 'consent_guard_cleanup_rate_limits' );
 }
 
 /**

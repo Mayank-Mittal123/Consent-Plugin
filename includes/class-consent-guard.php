@@ -65,6 +65,7 @@ class Consent_Guard {
 		add_action( 'init', array( $this, 'init_modules' ), 5 );
 		add_action( 'consent_guard_purge_old_logs', array( 'Consent_Guard_Database', 'purge_old_logs' ) );
 		add_action( 'consent_guard_purge_old_logs', array( 'Consent_Guard_Database', 'cleanup_stale_rate_limit_buckets' ) );
+		add_action( 'consent_guard_cleanup_rate_limits', array( 'Consent_Guard_Database', 'cleanup_stale_rate_limit_buckets' ) );
 
 		// Declare WP Consent API registration early without triggering early textdomain loading.
 		add_filter( 'wp_consent_api_registered_' . CONSENT_GUARD_BASENAME, array( $this, 'filter_wp_consent_api_registered' ) );
@@ -116,6 +117,9 @@ class Consent_Guard {
 		$this->rest_api->init();
 		$this->integrations->init();
 
+		// Register Personal Data Exporter & Eraser unconditionally so WP-CLI and cron jobs also discover them.
+		$this->admin->register_privacy_hooks();
+
 		if ( is_admin() ) {
 			$this->admin->init();
 		} else {
@@ -125,10 +129,26 @@ class Consent_Guard {
 	}
 
 	/**
-	 * Record a Consent ID made while actively logged in to the user's profile meta
-	 * (capped at 20 IDs) so WordPress Personal Data Export & Erasure can locate
-	 * their own consent choices without ever linking another person's cookie on a
-	 * shared browser.
+	 * Return the site-scoped user meta key used to link Consent IDs to WordPress users.
+	 *
+	 * Matches the blog-prefixed key used by `get_user_option()` / `update_user_option()`
+	 * so Multisite subsites remain strictly isolated in the shared `wp_usermeta` table.
+	 *
+	 * @return string
+	 */
+	public static function get_user_consent_ids_meta_key() {
+		global $wpdb;
+		$prefix = ( isset( $wpdb ) && is_object( $wpdb ) && method_exists( $wpdb, 'get_blog_prefix' ) )
+			? (string) $wpdb->get_blog_prefix()
+			: ( isset( $wpdb->prefix ) ? (string) $wpdb->prefix : '' );
+		return $prefix . '_consent_guard_consent_ids';
+	}
+
+	/**
+	 * Record a Consent ID made while actively logged in to the user's site-scoped profile meta
+	 * (capped at 20 IDs per site) so WordPress Personal Data Export & Erasure can locate
+	 * their own consent choices without mixing Multisite subsites or linking another person's
+	 * cookie on a shared browser.
 	 *
 	 * @param int    $user_id    Authenticated WordPress user ID.
 	 * @param string $consent_id Validated Consent ID from the active consent save.
@@ -139,13 +159,23 @@ class Consent_Guard {
 		if ( $user_id <= 0 || ! is_string( $consent_id ) || ! preg_match( '/^[a-zA-Z0-9_-]{8,64}$/', $consent_id ) ) {
 			return;
 		}
-		if ( ! function_exists( 'get_user_meta' ) || ! function_exists( 'update_user_meta' ) ) {
+		if ( ! function_exists( 'get_user_meta' ) ) {
 			return;
 		}
-		$existing = get_user_meta( $user_id, '_consent_guard_consent_ids', true );
+
+		$meta_key = self::get_user_consent_ids_meta_key();
+		$existing = get_user_meta( $user_id, $meta_key, true );
 		if ( ! is_array( $existing ) ) {
 			$existing = array();
+			// On single-site installs, transparently migrate pre-v1.1.7 unprefixed meta on first write.
+			if ( ! function_exists( 'is_multisite' ) || ! is_multisite() ) {
+				$legacy = get_user_meta( $user_id, '_consent_guard_consent_ids', true );
+				if ( is_array( $legacy ) ) {
+					$existing = $legacy;
+				}
+			}
 		}
+
 		if ( in_array( $consent_id, $existing, true ) ) {
 			return;
 		}
@@ -153,7 +183,16 @@ class Consent_Guard {
 		if ( count( $existing ) > 20 ) {
 			$existing = array_slice( $existing, -20 );
 		}
-		update_user_meta( $user_id, '_consent_guard_consent_ids', array_values( $existing ) );
+
+		if ( function_exists( 'update_user_option' ) ) {
+			update_user_option( $user_id, '_consent_guard_consent_ids', array_values( $existing ), false );
+		} elseif ( function_exists( 'update_user_meta' ) ) {
+			update_user_meta( $user_id, $meta_key, array_values( $existing ) );
+		}
+
+		if ( ( ! function_exists( 'is_multisite' ) || ! is_multisite() ) && function_exists( 'delete_user_meta' ) ) {
+			delete_user_meta( $user_id, '_consent_guard_consent_ids' );
+		}
 	}
 
 	/**

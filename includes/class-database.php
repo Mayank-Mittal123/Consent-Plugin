@@ -46,7 +46,27 @@ class Consent_Guard_Database {
 	);
 
 	/**
-	 * Get full prefixed table name.
+	 * Expected columns for the dedicated rate-limit table.
+	 *
+	 * @var string[]
+	 */
+	const EXPECTED_RATE_LIMIT_COLUMNS = array(
+		'bucket_key',
+		'hit_count',
+		'expires_at',
+	);
+
+	/**
+	 * Expected secondary indexes for the dedicated rate-limit table.
+	 *
+	 * @var string[]
+	 */
+	const EXPECTED_RATE_LIMIT_INDEXES = array(
+		'idx_expires_at',
+	);
+
+	/**
+	 * Get full prefixed consent audit log table name.
 	 *
 	 * @return string
 	 */
@@ -56,17 +76,29 @@ class Consent_Guard_Database {
 	}
 
 	/**
-	 * Verify that the consent log table exists with all expected columns and indexes.
+	 * Get full prefixed rate-limit table name.
+	 *
+	 * @return string
+	 */
+	public static function get_rate_limit_table_name() {
+		global $wpdb;
+		return $wpdb->prefix . 'cg_rate_limits';
+	}
+
+	/**
+	 * Verify that a table exists with all expected columns and secondary indexes.
 	 *
 	 * Supports both MySQL/MariaDB (`SHOW COLUMNS` / `SHOW INDEX`) and SQLite
 	 * (`PRAGMA table_info` / `PRAGMA index_list`).
 	 *
+	 * @param string   $table_name       Full prefixed table name.
+	 * @param string[] $expected_columns Required column names (lowercase).
+	 * @param string[] $expected_indexes Required secondary index names (lowercase).
 	 * @return bool
 	 */
-	public static function verify_schema() {
+	private static function verify_table_schema( $table_name, array $expected_columns, array $expected_indexes ) {
 		global $wpdb;
 
-		$table_name   = self::get_table_name();
 		$table_exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_name ) );
 		if ( $table_exists !== $table_name ) {
 			return false;
@@ -97,7 +129,7 @@ class Consent_Guard_Database {
 			}
 		}
 
-		foreach ( self::EXPECTED_COLUMNS as $expected_col ) {
+		foreach ( $expected_columns as $expected_col ) {
 			if ( ! in_array( $expected_col, $columns, true ) ) {
 				return false;
 			}
@@ -127,7 +159,7 @@ class Consent_Guard_Database {
 			}
 		}
 
-		foreach ( self::EXPECTED_INDEXES as $expected_idx ) {
+		foreach ( $expected_indexes as $expected_idx ) {
 			$found = false;
 			foreach ( $indexes as $idx_name ) {
 				if ( $idx_name === $expected_idx || false !== strpos( $idx_name, $expected_idx ) ) {
@@ -144,15 +176,27 @@ class Consent_Guard_Database {
 	}
 
 	/**
-	 * Create or update the consent audit log table and verify its schema.
+	 * Verify that both the consent log table and rate-limit table exist with all
+	 * expected columns and indexes.
 	 *
-	 * @return bool True if table, columns, and indexes are verified present.
+	 * @return bool
+	 */
+	public static function verify_schema() {
+		return self::verify_table_schema( self::get_table_name(), self::EXPECTED_COLUMNS, self::EXPECTED_INDEXES )
+			&& self::verify_table_schema( self::get_rate_limit_table_name(), self::EXPECTED_RATE_LIMIT_COLUMNS, self::EXPECTED_RATE_LIMIT_INDEXES );
+	}
+
+	/**
+	 * Create or update the consent audit log and rate-limit tables and verify their schemas.
+	 *
+	 * @return bool True if tables, columns, and indexes are verified present.
 	 */
 	public static function create_table() {
 		global $wpdb;
 
-		$table_name      = self::get_table_name();
-		$charset_collate = $wpdb->get_charset_collate();
+		$table_name       = self::get_table_name();
+		$rate_limit_table = self::get_rate_limit_table_name();
+		$charset_collate  = $wpdb->get_charset_collate();
 
 		$sql = "CREATE TABLE {$table_name} (
 			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
@@ -176,8 +220,17 @@ class Consent_Guard_Database {
 			KEY idx_action (action)
 		) {$charset_collate};";
 
+		$rate_limit_sql = "CREATE TABLE {$rate_limit_table} (
+			bucket_key varchar(64) NOT NULL,
+			hit_count int(11) unsigned NOT NULL DEFAULT 0,
+			expires_at bigint(20) unsigned NOT NULL DEFAULT 0,
+			PRIMARY KEY  (bucket_key),
+			KEY idx_expires_at (expires_at)
+		) {$charset_collate};";
+
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 		dbDelta( $sql );
+		dbDelta( $rate_limit_sql );
 
 		$verified = self::verify_schema();
 		if ( $verified ) {
@@ -188,7 +241,8 @@ class Consent_Guard_Database {
 	}
 
 	/**
-	 * Ensure table schema and historical policy version registry are up to date.
+	 * Ensure table schema, scheduled rate-limit cleanup, and historical policy version
+	 * registry are up to date.
 	 *
 	 * @return void
 	 */
@@ -204,8 +258,8 @@ class Consent_Guard_Database {
 			// Preserve pre-upgrade consent_version in the historical policy registry before any changes.
 			Consent_Guard_Settings::record_known_consent_version( (string) Consent_Guard_Settings::get( 'consent_version', '1.0' ) );
 
-			// Backfill legacy NULL occurred_at rows BEFORE dbDelta() alters the column to NOT NULL
-			// so MySQL strict mode (STRICT_TRANS_TABLES) does not fail with Error 1138.
+			// Backfill legacy NULL/zero occurred_at rows BEFORE dbDelta() alters the column to NOT NULL
+			// using CAST(... AS CHAR) so MySQL 8.0+ strict mode (NO_ZERO_DATE) never throws Error 1525.
 			$table  = self::get_table_name();
 			$exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
 			if ( $exists === $table ) {
@@ -213,7 +267,7 @@ class Consent_Guard_Database {
 				$has_occurred = $wpdb->get_var( $wpdb->prepare( "SHOW COLUMNS FROM `{$table}` LIKE %s", 'occurred_at' ) );
 				if ( $has_occurred ) {
 					// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-					$wpdb->query( "UPDATE {$table} SET occurred_at = created_at WHERE occurred_at IS NULL OR occurred_at = '0000-00-00 00:00:00'" );
+					$wpdb->query( "UPDATE {$table} SET occurred_at = created_at WHERE occurred_at IS NULL OR CAST(occurred_at AS CHAR) = '0000-00-00 00:00:00'" );
 				}
 			}
 
@@ -223,8 +277,12 @@ class Consent_Guard_Database {
 				delete_option( 'consent_guard_schema_failed' );
 				// Safety backfill in case occurred_at was newly added during this upgrade.
 				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-				$wpdb->query( "UPDATE {$table} SET occurred_at = created_at WHERE occurred_at IS NULL OR occurred_at = '0000-00-00 00:00:00'" );
+				$wpdb->query( "UPDATE {$table} SET occurred_at = created_at WHERE occurred_at IS NULL OR CAST(occurred_at AS CHAR) = '0000-00-00 00:00:00'" );
 				delete_transient( 'consent_guard_unsanitized_url_count' );
+
+				if ( function_exists( 'wp_next_scheduled' ) && function_exists( 'wp_schedule_event' ) && ! wp_next_scheduled( 'consent_guard_cleanup_rate_limits' ) ) {
+					wp_schedule_event( time() + HOUR_IN_SECONDS, 'hourly', 'consent_guard_cleanup_rate_limits' );
+				}
 			} else {
 				// Avoid re-running dbDelta() on every page load if schema verification keeps failing.
 				set_transient( 'consent_guard_upgrade_backoff', 1, 10 * MINUTE_IN_SECONDS );
@@ -317,30 +375,100 @@ class Consent_Guard_Database {
 	}
 
 	/**
-	 * Check whether an IPv4 or IPv6 address falls within a CIDR range (or exact IP).
+	 * Convert a binary IPv4-mapped IPv6 address (`::ffff:0:0/96`) into its 4-byte IPv4 representation.
+	 *
+	 * @param string $ip_bin Packed binary IP from `inet_pton()`.
+	 * @return string|null 4-byte IPv4 binary string if IPv4-mapped IPv6, otherwise null.
+	 */
+	private static function unwrap_ipv4_mapped_ipv6_bin( $ip_bin ) {
+		if ( 16 === strlen( $ip_bin ) && "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff" === substr( $ip_bin, 0, 12 ) ) {
+			return substr( $ip_bin, 12, 4 );
+		}
+		return null;
+	}
+
+	/**
+	 * Normalize an IPv4-mapped IPv6 string (e.g. `::ffff:173.245.48.1`) to plain IPv4 (`173.245.48.1`).
+	 *
+	 * @param string $ip Validated IP string.
+	 * @return string Normalized IP string.
+	 */
+	private static function normalize_mapped_ipv4( $ip ) {
+		if ( false === filter_var( $ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6 ) ) {
+			return $ip;
+		}
+		$bin = inet_pton( $ip );
+		if ( false === $bin ) {
+			return $ip;
+		}
+		$v4_bin = self::unwrap_ipv4_mapped_ipv6_bin( $bin );
+		if ( null !== $v4_bin ) {
+			$v4 = inet_ntop( $v4_bin );
+			if ( false !== $v4 ) {
+				return $v4;
+			}
+		}
+		return $ip;
+	}
+
+	/**
+	 * Check whether an IPv4 or IPv6 address (including dual-stack IPv4-mapped IPv6)
+	 * falls within a CIDR range (or exact IP).
 	 *
 	 * @param string $ip   Validated IP address.
 	 * @param string $cidr IP address or CIDR notation (e.g. `10.0.0.0/8`, `2001:db8::/32`).
 	 * @return bool
 	 */
 	private static function ip_in_cidr( $ip, $cidr ) {
+		$ip   = trim( (string) $ip );
 		$cidr = trim( (string) $cidr );
-		if ( '' === $cidr ) {
+		if ( '' === $ip || '' === $cidr || false === filter_var( $ip, FILTER_VALIDATE_IP ) ) {
 			return false;
 		}
+
+		$ip_bin = inet_pton( $ip );
+		if ( false === $ip_bin ) {
+			return false;
+		}
+
 		if ( false === strpos( $cidr, '/' ) ) {
-			return @inet_pton( $ip ) !== false && @inet_pton( $ip ) === @inet_pton( $cidr );
+			if ( false === filter_var( $cidr, FILTER_VALIDATE_IP ) ) {
+				return false;
+			}
+			$cidr_bin = inet_pton( $cidr );
+			if ( false === $cidr_bin ) {
+				return false;
+			}
+			if ( $ip_bin === $cidr_bin ) {
+				return true;
+			}
+			$ip_v4   = self::unwrap_ipv4_mapped_ipv6_bin( $ip_bin ) ?? $ip_bin;
+			$cidr_v4 = self::unwrap_ipv4_mapped_ipv6_bin( $cidr_bin ) ?? $cidr_bin;
+			return strlen( $ip_v4 ) === strlen( $cidr_v4 ) && $ip_v4 === $cidr_v4;
 		}
 
 		list( $subnet, $prefix_str ) = explode( '/', $cidr, 2 );
-		if ( ! ctype_digit( $prefix_str ) ) {
+		$subnet                      = trim( $subnet );
+		if ( ! ctype_digit( $prefix_str ) || false === filter_var( $subnet, FILTER_VALIDATE_IP ) ) {
 			return false;
 		}
 
-		$ip_bin     = @inet_pton( $ip );
-		$subnet_bin = @inet_pton( $subnet );
-		if ( false === $ip_bin || false === $subnet_bin || strlen( $ip_bin ) !== strlen( $subnet_bin ) ) {
+		$subnet_bin = inet_pton( $subnet );
+		if ( false === $subnet_bin ) {
 			return false;
+		}
+
+		if ( strlen( $ip_bin ) !== strlen( $subnet_bin ) ) {
+			// Dual-stack support: match ::ffff:a.b.c.d against IPv4 CIDRs.
+			if ( 16 === strlen( $ip_bin ) && 4 === strlen( $subnet_bin ) ) {
+				$unwrapped = self::unwrap_ipv4_mapped_ipv6_bin( $ip_bin );
+				if ( null === $unwrapped ) {
+					return false;
+				}
+				$ip_bin = $unwrapped;
+			} else {
+				return false;
+			}
 		}
 
 		$max_bits = strlen( $ip_bin ) * 8;
@@ -383,8 +511,9 @@ class Consent_Guard_Database {
 			return false;
 		}
 
-		// When no explicit proxy CIDRs are configured, treat private/reserved IPs as proxy hops.
-		return false === filter_var( $ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE );
+		// When no explicit proxy CIDRs are configured, treat private/reserved IPs (including ::ffff: mapped IPv4) as proxy hops.
+		$normalized_ip = self::normalize_mapped_ipv4( $ip );
+		return false === filter_var( $normalized_ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE );
 	}
 
 	/**
@@ -769,73 +898,96 @@ class Consent_Guard_Database {
 	}
 
 	/**
-	 * Delete expired SQL rate-limit bucket options (`cg_rlb_*`) older than the
-	 * immediately preceding window using stable keyset pagination (`option_id > cursor`)
-	 * so busy sites progress through all rows rather than rescanning the same active rows.
+	 * Delete expired rows from the dedicated rate-limit table (`cg_rate_limits`) in
+	 * portable bulk batches (MySQL/MariaDB & SQLite), and sweep any leftover pre-v1.1.7
+	 * `cg_rlb_*` rows from `$wpdb->options`.
 	 *
-	 * @param int $window_seconds Window length in seconds.
-	 * @param int $max_deletes    Maximum bucket rows to delete per sweep.
-	 * @return int Number of stale bucket options deleted.
+	 * Intended to run asynchronously via WP-Cron rather than inside visitor REST requests.
+	 *
+	 * @param int $window_seconds Window length in seconds (retained for backward compatibility).
+	 * @param int $max_deletes    Maximum rows to delete per sweep.
+	 * @return int Total number of stale rate-limit rows deleted.
 	 */
-	public static function cleanup_stale_rate_limit_buckets( $window_seconds = 60, $max_deletes = 200 ) {
+	public static function cleanup_stale_rate_limit_buckets( $window_seconds = 60, $max_deletes = 2000 ) {
 		global $wpdb;
 
-		if ( ! isset( $wpdb ) || ! is_object( $wpdb ) || empty( $wpdb->options ) ) {
+		if ( ! isset( $wpdb ) || ! is_object( $wpdb ) ) {
 			return 0;
 		}
 
-		$current_window = (int) floor( time() / max( 1, (int) $window_seconds ) );
-		$cutoff_window  = $current_window - 1;
-		$delete_budget  = max( 1, min( 1000, absint( $max_deletes ) ) );
-		$batch_size     = min( 200, $delete_budget );
-		$scan_budget    = max( 1000, $delete_budget * 5 );
-		$cursor         = absint( get_option( 'cg_rl_gc_cursor', 0 ) );
-		$deleted        = 0;
-		$scanned        = 0;
-		$reached_end    = false;
+		$now           = time();
+		$delete_budget = max( 1, min( 10000, absint( $max_deletes ) ) );
+		$batch_size    = min( 500, $delete_budget );
+		$deleted       = 0;
 
-		while ( $deleted < $delete_budget && $scanned < $scan_budget ) {
+		// 1. Bulk-delete expired rows from the dedicated cg_rate_limits table via PK batches.
+		$rl_table = self::get_rate_limit_table_name();
+		$exists   = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $rl_table ) );
+		if ( $exists === $rl_table ) {
+			while ( $deleted < $delete_budget ) {
+				$remaining = min( $batch_size, $delete_budget - $deleted );
+				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				$keys = $wpdb->get_col(
+					$wpdb->prepare(
+						"SELECT bucket_key FROM {$rl_table} WHERE expires_at < %d ORDER BY expires_at ASC LIMIT %d",
+						$now,
+						$remaining
+					)
+				);
+
+				if ( ! is_array( $keys ) || empty( $keys ) ) {
+					break;
+				}
+
+				$placeholders = implode( ', ', array_fill( 0, count( $keys ), '%s' ) );
+				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
+				$removed = $wpdb->query( $wpdb->prepare( "DELETE FROM {$rl_table} WHERE bucket_key IN ({$placeholders})", $keys ) );
+				if ( false === $removed || 0 === (int) $removed ) {
+					break;
+				}
+
+				$deleted += (int) $removed;
+				if ( count( $keys ) < $remaining ) {
+					break;
+				}
+			}
+		}
+
+		// 2. One-time/rolling cleanup of any legacy pre-v1.1.7 `cg_rlb_*` wp_options rows
+		// using portable SQLite/MySQL `ESCAPE '!'` and single-query bulk DELETE by option_id.
+		if ( ! empty( $wpdb->options ) && $deleted < $delete_budget ) {
+			$legacy_remaining = min( $batch_size, $delete_budget - $deleted );
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-			$rows = $wpdb->get_results(
+			$legacy_rows = $wpdb->get_results(
 				$wpdb->prepare(
-					"SELECT option_id, option_name FROM {$wpdb->options} WHERE option_id > %d AND option_name LIKE %s ORDER BY option_id ASC LIMIT %d",
-					$cursor,
-					'cg\_rlb\_%',
-					$batch_size
+					"SELECT option_id, option_name FROM {$wpdb->options} WHERE option_name LIKE %s ESCAPE '!' ORDER BY option_id ASC LIMIT %d",
+					'cg!_rlb!_%',
+					$legacy_remaining
 				),
 				ARRAY_A
 			);
 
-			if ( ! is_array( $rows ) || empty( $rows ) ) {
-				$reached_end = true;
-				break;
-			}
-
-			foreach ( $rows as $row ) {
-				$cursor = (int) ( $row['option_id'] ?? $cursor );
-				++$scanned;
-				$opt_name = isset( $row['option_name'] ) ? (string) $row['option_name'] : '';
-				if ( '' === $opt_name ) {
-					continue;
-				}
-				if ( preg_match( '/_(\d+)$/', $opt_name, $m ) && (int) $m[1] < $cutoff_window ) {
-					if ( delete_option( $opt_name ) ) {
-						++$deleted;
-						if ( $deleted >= $delete_budget ) {
-							break;
-						}
+			if ( is_array( $legacy_rows ) && ! empty( $legacy_rows ) ) {
+				$ids_to_delete = array();
+				foreach ( $legacy_rows as $row ) {
+					$oid = isset( $row['option_id'] ) ? (int) $row['option_id'] : 0;
+					if ( $oid > 0 ) {
+						$ids_to_delete[] = $oid;
 					}
 				}
-			}
-
-			if ( count( $rows ) < $batch_size ) {
-				$reached_end = true;
-				break;
+				if ( ! empty( $ids_to_delete ) ) {
+					$id_placeholders = implode( ', ', array_fill( 0, count( $ids_to_delete ), '%d' ) );
+					// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
+					$legacy_deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_id IN ({$id_placeholders})", $ids_to_delete ) );
+					if ( false !== $legacy_deleted ) {
+						$deleted += (int) $legacy_deleted;
+					}
+				}
+			} else {
+				delete_option( 'cg_rl_gc_cursor' );
+				delete_option( 'cg_rl_gc_last' );
 			}
 		}
-
-		// Reset cursor to 0 once a full pass completes; otherwise resume from the last scanned option_id.
-		update_option( 'cg_rl_gc_cursor', $reached_end ? 0 : $cursor, false );
 
 		return $deleted;
 	}
@@ -1257,7 +1409,7 @@ class Consent_Guard_Database {
 			),
 			',',
 			'"',
-			'\\'
+			''
 		);
 
 		$cursor     = null;
@@ -1298,7 +1450,7 @@ class Consent_Guard_Database {
 					),
 					',',
 					'"',
-					'\\'
+					''
 				);
 
 				$cursor = array(

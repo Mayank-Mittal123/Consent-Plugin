@@ -65,6 +65,58 @@ class Consent_Guard_Script_Blocker {
 	);
 
 	/**
+	 * Generic multi-purpose hosts that must not be host-matched for `preconnect` /
+	 * `dns-prefetch` hints when derived only from a path-qualified rule token
+	 * (e.g., `google.com/maps` must not block `<link rel="preconnect" href="https://www.google.com">`).
+	 *
+	 * @var string[]
+	 */
+	const GENERIC_MULTI_PURPOSE_HOSTS = array(
+		'google.com',
+		'www.google.com',
+		'gstatic.com',
+		'googleapis.com',
+		'cloudflare.com',
+		'amazonaws.com',
+		'cloudfront.net',
+		'jsdelivr.net',
+		'unpkg.com',
+		'cdnjs.cloudflare.com',
+		'wp.com',
+		'wordpress.org',
+		'wordpress.com',
+	);
+
+	/**
+	 * File extensions that indicate a filename token (e.g., `tracker.js`) rather than
+	 * a domain hostname when extracting host portions from rule tokens.
+	 *
+	 * @var string[]
+	 */
+	const NON_HOST_FILE_EXTENSIONS = array(
+		'js',
+		'mjs',
+		'cjs',
+		'css',
+		'html',
+		'htm',
+		'php',
+		'json',
+		'xml',
+		'gif',
+		'png',
+		'jpg',
+		'jpeg',
+		'svg',
+		'webp',
+		'ico',
+		'woff',
+		'woff2',
+		'map',
+		'txt',
+	);
+
+	/**
 	 * Cached active blocking rules.
 	 *
 	 * @var array|null
@@ -905,7 +957,6 @@ class Consent_Guard_Script_Blocker {
 
 		$new_attrs = array();
 		$has_async = false;
-		$has_defer = false;
 
 		foreach ( $open_parsed['attrs'] as $attr ) {
 			if ( 'type' === $attr['name'] ) {
@@ -916,7 +967,6 @@ class Consent_Guard_Script_Blocker {
 				continue;
 			}
 			if ( 'defer' === $attr['name'] ) {
-				$has_defer = true;
 				continue;
 			}
 			if ( 'src' === $attr['name'] ) {
@@ -970,15 +1020,6 @@ class Consent_Guard_Script_Blocker {
 			$prefix_attrs[] = array(
 				'raw_name'  => 'data-consent-async',
 				'name'      => 'data-consent-async',
-				'has_value' => true,
-				'value'     => 'true',
-				'quote'     => '"',
-			);
-		}
-		if ( $has_defer ) {
-			$prefix_attrs[] = array(
-				'raw_name'  => 'data-consent-defer',
-				'name'      => 'data-consent-defer',
 				'has_value' => true,
 				'value'     => 'true',
 				'quote'     => '"',
@@ -1138,7 +1179,9 @@ class Consent_Guard_Script_Blocker {
 	}
 
 	/**
-	 * Normalize URLs inside a comma-separated `srcset` attribute value for matching.
+	 * Normalize URLs inside an HTML5 `srcset` attribute value for rule matching,
+	 * following the WHATWG srcset candidate parsing algorithm so commas inside
+	 * URLs (e.g. Cloudinary transform paths) are never split erroneously.
 	 *
 	 * @param string $srcset Raw srcset attribute value.
 	 * @return string
@@ -1148,21 +1191,75 @@ class Consent_Guard_Script_Blocker {
 			return '';
 		}
 		$decoded = $this->decode_attribute_value( $srcset );
-		$parts   = explode( ',', $decoded );
+		$len     = strlen( $decoded );
+		$pos     = 0;
 		$out     = array();
-		foreach ( $parts as $candidate ) {
-			$candidate = trim( $candidate );
-			if ( '' === $candidate ) {
-				continue;
+
+		while ( $pos < $len ) {
+			// Skip leading ASCII whitespace and separating commas.
+			while ( $pos < $len && ( ctype_space( $decoded[ $pos ] ) || ',' === $decoded[ $pos ] ) ) {
+				++$pos;
 			}
-			$pieces   = preg_split( '/\s+/', $candidate, 2 );
-			$url_part = $this->normalize_url_for_matching( $pieces[0] );
-			$desc     = isset( $pieces[1] ) ? ' ' . trim( $pieces[1] ) : '';
+			if ( $pos >= $len ) {
+				break;
+			}
+
+			// Collect URL up to ASCII whitespace (commas inside URLs are preserved).
+			$url_start = $pos;
+			while ( $pos < $len && ! ctype_space( $decoded[ $pos ] ) ) {
+				++$pos;
+			}
+			$raw_url = substr( $decoded, $url_start, $pos - $url_start );
+			$desc    = '';
+
+			// Per WHATWG HTML5 srcset spec: if URL ends with ',', it terminates the candidate with no descriptor.
+			if ( '' !== $raw_url && ',' === substr( $raw_url, -1 ) ) {
+				$raw_url = rtrim( $raw_url, ',' );
+			} else {
+				// Skip whitespace before optional descriptor.
+				while ( $pos < $len && ctype_space( $decoded[ $pos ] ) ) {
+					++$pos;
+				}
+				// Collect descriptor until ',' outside parentheses or end-of-string.
+				$desc_start = $pos;
+				$in_parens  = 0;
+				while ( $pos < $len ) {
+					$ch = $decoded[ $pos ];
+					if ( '(' === $ch ) {
+						++$in_parens;
+					} elseif ( ')' === $ch && $in_parens > 0 ) {
+						--$in_parens;
+					} elseif ( ',' === $ch && 0 === $in_parens ) {
+						break;
+					}
+					++$pos;
+				}
+				$desc = trim( substr( $decoded, $desc_start, $pos - $desc_start ) );
+				if ( $pos < $len && ',' === $decoded[ $pos ] ) {
+					++$pos;
+				}
+			}
+
+			$url_part = $this->normalize_url_for_matching( $raw_url );
 			if ( '' !== $url_part ) {
-				$out[] = $url_part . $desc;
+				$out[] = '' !== $desc ? $url_part . ' ' . $desc : $url_part;
 			}
 		}
+
 		return implode( ', ', $out );
+	}
+
+	/**
+	 * Determine whether a normalized URL value is a lazy-loader placeholder
+	 * (`""`, `data:...`, or `about:blank`).
+	 *
+	 * @param string $normalized_url Normalized URL string.
+	 * @return bool
+	 */
+	private function is_placeholder_url( $normalized_url ) {
+		return '' === $normalized_url
+			|| 0 === stripos( $normalized_url, 'data:' )
+			|| 'about:blank' === strtolower( $normalized_url );
 	}
 
 	/**
@@ -1202,8 +1299,9 @@ class Consent_Guard_Script_Blocker {
 		foreach ( $srcset_attr_names as $ss_attr ) {
 			if ( isset( $attrs_by_key[ $ss_attr ] ) && '' !== trim( (string) $attrs_by_key[ $ss_attr ]['value'] ) ) {
 				$sv              = (string) $attrs_by_key[ $ss_attr ]['value'];
-				$match_haystack .= "\n" . $sv . "\n" . $this->normalize_srcset_for_matching( $sv );
-				if ( '' === $raw_srcset ) {
+				$sv_norm         = $this->normalize_srcset_for_matching( $sv );
+				$match_haystack .= "\n" . $sv . "\n" . $sv_norm;
+				if ( '' === $raw_srcset && ! $this->is_placeholder_url( $sv_norm ) ) {
 					$raw_srcset = $sv;
 				}
 			}
@@ -1230,7 +1328,9 @@ class Consent_Guard_Script_Blocker {
 			return $full_element;
 		}
 
-		$effective_src    = '' !== $normalized_src ? $normalized_src : ( '' !== $lazy_raw_url ? $this->normalize_url_for_matching( $lazy_raw_url ) : '' );
+		$effective_src    = ! $this->is_placeholder_url( $normalized_src )
+			? $normalized_src
+			: ( '' !== $lazy_raw_url ? $this->normalize_url_for_matching( $lazy_raw_url ) : '' );
 		$effective_srcset = '' !== $raw_srcset ? $this->normalize_srcset_for_matching( $raw_srcset ) : '';
 		$blank_gif        = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 		$new_attrs        = array();
@@ -1341,8 +1441,9 @@ class Consent_Guard_Script_Blocker {
 		foreach ( $srcset_attr_names as $ss_attr ) {
 			if ( isset( $attrs_by_key[ $ss_attr ] ) && '' !== trim( (string) $attrs_by_key[ $ss_attr ]['value'] ) ) {
 				$sv              = (string) $attrs_by_key[ $ss_attr ]['value'];
-				$match_haystack .= "\n" . $sv . "\n" . $this->normalize_srcset_for_matching( $sv );
-				if ( '' === $raw_srcset ) {
+				$sv_norm         = $this->normalize_srcset_for_matching( $sv );
+				$match_haystack .= "\n" . $sv . "\n" . $sv_norm;
+				if ( '' === $raw_srcset && ! $this->is_placeholder_url( $sv_norm ) ) {
 					$raw_srcset = $sv;
 				}
 			}
@@ -1369,7 +1470,9 @@ class Consent_Guard_Script_Blocker {
 			return $full_element;
 		}
 
-		$effective_src    = '' !== $normalized_src ? $normalized_src : ( '' !== $lazy_raw_url ? $this->normalize_url_for_matching( $lazy_raw_url ) : '' );
+		$effective_src    = ! $this->is_placeholder_url( $normalized_src )
+			? $normalized_src
+			: ( '' !== $lazy_raw_url ? $this->normalize_url_for_matching( $lazy_raw_url ) : '' );
 		$effective_srcset = '' !== $raw_srcset ? $this->normalize_srcset_for_matching( $raw_srcset ) : '';
 		$new_attrs        = array();
 
@@ -1418,6 +1521,84 @@ class Consent_Guard_Script_Blocker {
 	}
 
 	/**
+	 * Extract the lowercase hostname from a normalized HTTP(S) or scheme-relative URL.
+	 *
+	 * @param string $normalized_url Normalized URL string.
+	 * @return string Lowercase hostname or empty string.
+	 */
+	private function extract_host_from_url( $normalized_url ) {
+		if ( ! is_string( $normalized_url ) || '' === $normalized_url ) {
+			return '';
+		}
+		if ( preg_match( '/^(?:https?:)?\/\/(?:[^\/?#]*@)?(\[[^\]]+\]|[^\/?#:]+)/i', $normalized_url, $m ) ) {
+			return strtolower( trim( $m[1], '.' ) );
+		}
+		return '';
+	}
+
+	/**
+	 * Extract the hostname portion of a rule token (e.g. `googletagmanager.com/gtm.js`
+	 * -> `googletagmanager.com`) for matching origin-only `preconnect`/`dns-prefetch` hints.
+	 *
+	 * Ignores non-host inline JS tokens (`fbq(`, `_hjSettings`) and bare script/asset
+	 * filenames (`tracker.js`).
+	 *
+	 * @param string $token Raw rule pattern token.
+	 * @return array{host: string, has_path: bool}
+	 */
+	private function extract_rule_token_host( $token ) {
+		$clean = trim( (string) $token );
+		if ( '' === $clean || false === strpos( $clean, '.' ) || preg_match( '/[\s\(\)\[\]{}\'"<>\\\\;]/', $clean ) ) {
+			return array(
+				'host'     => '',
+				'has_path' => false,
+			);
+		}
+
+		$without_scheme = preg_replace( '/^(?:https?:)?\/\//i', '', $clean );
+		if ( ! is_string( $without_scheme ) || '' === $without_scheme ) {
+			return array(
+				'host'     => '',
+				'has_path' => false,
+			);
+		}
+
+		$has_path  = false !== strpbrk( $without_scheme, '/?#' );
+		$parts     = preg_split( '/[\/?#]/', $without_scheme, 2 );
+		$authority = isset( $parts[0] ) ? $parts[0] : '';
+
+		$at_pos = strrpos( $authority, '@' );
+		if ( false !== $at_pos ) {
+			$authority = substr( $authority, $at_pos + 1 );
+		}
+		if ( '' !== $authority && '[' !== $authority[0] && false !== strpos( $authority, ':' ) ) {
+			$authority = substr( $authority, 0, strrpos( $authority, ':' ) );
+		}
+
+		$host = strtolower( trim( $authority, '.' ) );
+		if ( '' === $host || ! preg_match( '/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/', $host ) ) {
+			return array(
+				'host'     => '',
+				'has_path' => false,
+			);
+		}
+
+		$labels = explode( '.', $host );
+		$tld    = $labels[ count( $labels ) - 1 ];
+		if ( ( ! preg_match( '/^[a-z]{2,}$/', $tld ) && 0 !== strpos( $tld, 'xn--' ) ) || in_array( $tld, self::NON_HOST_FILE_EXTENSIONS, true ) ) {
+			return array(
+				'host'     => '',
+				'has_path' => false,
+			);
+		}
+
+		return array(
+			'host'     => $host,
+			'has_path' => $has_path,
+		);
+	}
+
+	/**
 	 * Process a single parsed <link> resource hint (`preload`, `prefetch`, `preconnect`,
 	 * `dns-prefetch`, `modulepreload`) so third-party trackers are not contacted early.
 	 *
@@ -1436,15 +1617,18 @@ class Consent_Guard_Script_Blocker {
 			return $full_element;
 		}
 
-		$rel_raw     = strtolower( trim( $this->decode_attribute_value( $attrs_by_key['rel']['value'] ) ) );
-		$rel_tokens  = preg_split( '/\s+/', $rel_raw );
-		$hint_rels   = array( 'preload', 'prefetch', 'preconnect', 'dns-prefetch', 'modulepreload' );
-		$is_hint_rel = false;
+		$rel_raw        = strtolower( trim( $this->decode_attribute_value( $attrs_by_key['rel']['value'] ) ) );
+		$rel_tokens     = preg_split( '/\s+/', $rel_raw );
+		$hint_rels      = array( 'preload', 'prefetch', 'preconnect', 'dns-prefetch', 'modulepreload' );
+		$is_hint_rel    = false;
+		$is_origin_hint = false;
 		if ( is_array( $rel_tokens ) ) {
 			foreach ( $rel_tokens as $rt ) {
 				if ( in_array( $rt, $hint_rels, true ) ) {
 					$is_hint_rel = true;
-					break;
+				}
+				if ( 'preconnect' === $rt || 'dns-prefetch' === $rt ) {
+					$is_origin_hint = true;
 				}
 			}
 		}
@@ -1469,6 +1653,46 @@ class Consent_Guard_Script_Blocker {
 				if ( false !== stripos( $haystack, $token ) ) {
 					$matched_rule = $rule;
 					break 2;
+				}
+			}
+		}
+
+		// For origin-only `preconnect` and `dns-prefetch` hints, match the hint host
+		// against the host extracted from path-qualified rule tokens (skipping generic hosts).
+		if ( ! $matched_rule && $is_origin_hint ) {
+			$link_host = $this->extract_host_from_url( $normalized_href );
+			if ( '' !== $link_host ) {
+				/**
+				 * Filter generic multi-purpose hosts excluded from path-qualified
+				 * `preconnect` / `dns-prefetch` host matching.
+				 *
+				 * @param string[] $hosts Lowercase generic hostnames.
+				 */
+				$generic_hosts = apply_filters( 'consent_guard_generic_preconnect_hosts', self::GENERIC_MULTI_PURPOSE_HOSTS );
+				$generic_hosts = is_array( $generic_hosts ) ? array_map( 'strtolower', $generic_hosts ) : self::GENERIC_MULTI_PURPOSE_HOSTS;
+
+				foreach ( $this->get_active_rules() as $rule ) {
+					$mt = $rule['match_type'] ?? 'src_or_inline';
+					if ( 'handle' === $mt ) {
+						continue;
+					}
+					foreach ( $rule['tokens'] as $token ) {
+						$parsed_tok = $this->extract_rule_token_host( $token );
+						$tok_host   = $parsed_tok['host'];
+						if ( '' === $tok_host ) {
+							continue;
+						}
+						if ( $parsed_tok['has_path'] && in_array( $tok_host, $generic_hosts, true ) ) {
+							continue;
+						}
+						if (
+							$link_host === $tok_host
+							|| ( strlen( $link_host ) > strlen( $tok_host ) && substr( $link_host, -strlen( $tok_host ) - 1 ) === '.' . $tok_host )
+						) {
+							$matched_rule = $rule;
+							break 2;
+						}
+					}
 				}
 			}
 		}

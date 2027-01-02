@@ -34,10 +34,31 @@ class Consent_Guard_Admin {
 		add_action( 'admin_post_consent_guard_reset_rules', array( $this, 'handle_reset_rules' ) );
 		add_action( 'admin_post_consent_guard_sanitize_legacy_urls', array( $this, 'handle_sanitize_legacy_urls' ) );
 
-		// WordPress Privacy Tools integration (Policy Guide, Personal Data Export & Erasure).
+		// WordPress Privacy Tools Policy Guide (admin-only).
 		add_action( 'admin_init', array( $this, 'add_privacy_policy_content' ) );
+		add_action( 'admin_init', array( $this, 'ensure_rate_limit_cron_scheduled' ) );
+	}
+
+	/**
+	 * Register WordPress Personal Data Exporter and Eraser filters unconditionally
+	 * so WP-CLI and WP-Cron privacy automation discover them outside `is_admin()`.
+	 *
+	 * @return void
+	 */
+	public function register_privacy_hooks() {
 		add_filter( 'wp_privacy_personal_data_exporters', array( $this, 'register_personal_data_exporters' ) );
 		add_filter( 'wp_privacy_personal_data_erasers', array( $this, 'register_personal_data_erasers' ) );
+	}
+
+	/**
+	 * Ensure the hourly rate-limit cleanup cron event remains scheduled.
+	 *
+	 * @return void
+	 */
+	public function ensure_rate_limit_cron_scheduled() {
+		if ( function_exists( 'wp_next_scheduled' ) && function_exists( 'wp_schedule_event' ) && ! wp_next_scheduled( 'consent_guard_cleanup_rate_limits' ) ) {
+			wp_schedule_event( time() + HOUR_IN_SECONDS, 'hourly', 'consent_guard_cleanup_rate_limits' );
+		}
 	}
 
 	/**
@@ -96,10 +117,18 @@ class Consent_Guard_Admin {
 		if ( function_exists( 'get_user_by' ) && function_exists( 'get_user_meta' ) ) {
 			$user = get_user_by( 'email', $email_address );
 			if ( $user && ! empty( $user->ID ) ) {
-				$user_id = (int) $user->ID;
-				$stored  = get_user_meta( $user_id, '_consent_guard_consent_ids', true );
+				$user_id  = (int) $user->ID;
+				$meta_key = class_exists( 'Consent_Guard' ) ? Consent_Guard::get_user_consent_ids_meta_key() : '_consent_guard_consent_ids';
+				$stored   = get_user_meta( $user_id, $meta_key, true );
 				if ( is_array( $stored ) ) {
 					$user_cids = $stored;
+				}
+				// Read-only fallback to legacy unprefixed pre-v1.1.7 meta (queries still target only this site's log table).
+				if ( '_consent_guard_consent_ids' !== $meta_key ) {
+					$legacy = get_user_meta( $user_id, '_consent_guard_consent_ids', true );
+					if ( is_array( $legacy ) && ! empty( $legacy ) ) {
+						$user_cids = array_merge( $user_cids, $legacy );
+					}
 				}
 			}
 		}
@@ -227,8 +256,16 @@ class Consent_Guard_Admin {
 			);
 		}
 
-		if ( $resolved['user_id'] > 0 && function_exists( 'delete_user_meta' ) ) {
-			delete_user_meta( $resolved['user_id'], '_consent_guard_consent_ids' );
+		if ( $resolved['user_id'] > 0 ) {
+			if ( function_exists( 'delete_user_option' ) ) {
+				delete_user_option( $resolved['user_id'], '_consent_guard_consent_ids', false );
+			} elseif ( function_exists( 'delete_user_meta' ) && class_exists( 'Consent_Guard' ) ) {
+				delete_user_meta( $resolved['user_id'], Consent_Guard::get_user_consent_ids_meta_key() );
+			}
+			// On single-site installs only, also remove any legacy pre-v1.1.7 unprefixed meta key.
+			if ( ( ! function_exists( 'is_multisite' ) || ! is_multisite() ) && function_exists( 'delete_user_meta' ) ) {
+				delete_user_meta( $resolved['user_id'], '_consent_guard_consent_ids' );
+			}
 		}
 
 		return array(
@@ -647,9 +684,9 @@ class Consent_Guard_Admin {
 			$checklist_items[] = __( 'Trusted Proxy IPs / CIDRs is empty, so the proxy header is only used when the proxy connects from a private address. For Cloudflare or another public proxy, add its IP ranges in Integrations & Audit.', 'consent-guard' );
 		}
 
-		$has_proxy_signal = ! empty( $_SERVER['HTTP_CF_CONNECTING_IP'] ) || ! empty( $_SERVER['HTTP_X_FORWARDED_FOR'] );
+		$has_proxy_signal = ! empty( $_SERVER['HTTP_CF_CONNECTING_IP'] ) || ! empty( $_SERVER['HTTP_X_FORWARDED_FOR'] ) || ! empty( $_SERVER['HTTP_X_REAL_IP'] );
 		if ( $has_proxy_signal && empty( $settings['trusted_proxy_header'] ) && ! has_filter( 'consent_guard_trusted_proxy_headers' ) ) {
-			$checklist_items[] = __( 'A CDN or reverse-proxy header (CF-Connecting-IP / X-Forwarded-For) was detected, but Trusted Proxy / CDN IP Header is set to Direct Connection (REMOTE_ADDR). Configure your proxy header (and Trusted Proxy IPs/CIDRs when behind multiple proxies) in Integrations & Audit so visitors do not share the per-IP audit rate limit.', 'consent-guard' );
+			$checklist_items[] = __( 'A CDN or reverse-proxy header (CF-Connecting-IP / X-Forwarded-For / X-Real-IP) was detected, but Trusted Proxy / CDN IP Header is set to Direct Connection (REMOTE_ADDR). Configure your proxy header (and Trusted Proxy IPs/CIDRs when behind multiple proxies) in Integrations & Audit so visitors do not share the per-IP audit rate limit.', 'consent-guard' );
 		}
 
 		if ( ! empty( $settings['script_rules'] ) && is_array( $settings['script_rules'] ) ) {
@@ -848,28 +885,36 @@ class Consent_Guard_Admin {
 	 * @return void
 	 */
 	private function render_appearance_tab( array $s, $opt_name ) {
+		$prev_bg             = Consent_Guard_Settings::sanitize_hex( $s['bg_color'] ?? '', '#ffffff' );
+		$prev_text           = Consent_Guard_Settings::sanitize_hex( $s['text_color'] ?? '', '#1e293b' );
+		$prev_accent         = Consent_Guard_Settings::sanitize_hex( $s['accent_color'] ?? '', '#2563eb' );
+		$prev_primary_bg     = Consent_Guard_Settings::sanitize_hex( $s['primary_btn_bg'] ?? '', '#2563eb' );
+		$prev_primary_text   = Consent_Guard_Settings::sanitize_hex( $s['primary_btn_text'] ?? '', '#ffffff' );
+		$prev_secondary_bg   = Consent_Guard_Settings::sanitize_hex( $s['secondary_btn_bg'] ?? '', '#f1f5f9' );
+		$prev_secondary_text = Consent_Guard_Settings::sanitize_hex( $s['secondary_btn_text'] ?? '', '#0f172a' );
+		$prev_position       = sanitize_html_class( (string) ( $s['banner_position'] ?? 'bottom-bar' ) );
 		?>
 		<div class="cg-card">
 			<h2><?php esc_html_e( 'Live Banner Preview', 'consent-guard' ); ?></h2>
-			<div id="cg-preview-stage" class="cg-preview-stage cg-stage-<?php echo esc_attr( $s['banner_position'] ); ?>">
+			<div id="cg-preview-stage" class="cg-preview-stage cg-stage-<?php echo esc_attr( $prev_position ); ?>">
 				<div
 					id="cg-live-preview"
 					class="cg-preview-banner"
-					style="background:<?php echo esc_attr( $s['bg_color'] ); ?>;color:<?php echo esc_attr( $s['text_color'] ); ?>;border-radius:<?php echo absint( $s['border_radius'] ); ?>px;"
+					style="background:<?php echo esc_attr( $prev_bg ); ?>;color:<?php echo esc_attr( $prev_text ); ?>;border-radius:<?php echo absint( $s['border_radius'] ); ?>px;"
 				>
 					<div class="cg-preview-content">
 						<strong id="cg-prev-title"><?php echo esc_html( $s['banner_title'] ); ?></strong>
 						<p id="cg-prev-message"><?php echo esc_html( wp_strip_all_tags( $s['banner_message'] ) ); ?></p>
-						<span id="cg-prev-link" class="cg-prev-link" style="color:<?php echo esc_attr( $s['accent_color'] ); ?>;"><?php echo esc_html( $s['privacy_policy_label'] ); ?></span>
+						<span id="cg-prev-link" class="cg-prev-link" style="color:<?php echo esc_attr( $prev_accent ); ?>;"><?php echo esc_html( $s['privacy_policy_label'] ); ?></span>
 					</div>
 					<div class="cg-preview-actions">
-						<span id="cg-prev-customize" class="cg-prev-btn" style="background:<?php echo esc_attr( $s['secondary_btn_bg'] ); ?>;color:<?php echo esc_attr( $s['secondary_btn_text'] ); ?>;">
+						<span id="cg-prev-customize" class="cg-prev-btn" style="background:<?php echo esc_attr( $prev_secondary_bg ); ?>;color:<?php echo esc_attr( $prev_secondary_text ); ?>;">
 							<?php echo esc_html( $s['customize_label'] ); ?>
 						</span>
-						<span id="cg-prev-reject" class="cg-prev-btn" style="background:<?php echo esc_attr( $s['primary_btn_bg'] ); ?>;color:<?php echo esc_attr( $s['primary_btn_text'] ); ?>;">
+						<span id="cg-prev-reject" class="cg-prev-btn" style="background:<?php echo esc_attr( $prev_primary_bg ); ?>;color:<?php echo esc_attr( $prev_primary_text ); ?>;">
 							<?php echo esc_html( $s['reject_all_label'] ); ?>
 						</span>
-						<span id="cg-prev-accept" class="cg-prev-btn" style="background:<?php echo esc_attr( $s['primary_btn_bg'] ); ?>;color:<?php echo esc_attr( $s['primary_btn_text'] ); ?>;">
+						<span id="cg-prev-accept" class="cg-prev-btn" style="background:<?php echo esc_attr( $prev_primary_bg ); ?>;color:<?php echo esc_attr( $prev_primary_text ); ?>;">
 							<?php echo esc_html( $s['accept_all_label'] ); ?>
 						</span>
 					</div>
@@ -898,31 +943,31 @@ class Consent_Guard_Admin {
 						<div class="cg-color-grid">
 							<div class="cg-color-item">
 								<span class="cg-color-label"><?php esc_html_e( 'Background', 'consent-guard' ); ?></span>
-								<input type="text" class="cg-color-field" data-preview="bg" name="<?php echo esc_attr( $opt_name ); ?>[bg_color]" value="<?php echo esc_attr( $s['bg_color'] ); ?>" />
+								<input type="text" class="cg-color-field" data-preview="bg" name="<?php echo esc_attr( $opt_name ); ?>[bg_color]" value="<?php echo esc_attr( $prev_bg ); ?>" />
 							</div>
 							<div class="cg-color-item">
 								<span class="cg-color-label"><?php esc_html_e( 'Text', 'consent-guard' ); ?></span>
-								<input type="text" class="cg-color-field" data-preview="text" name="<?php echo esc_attr( $opt_name ); ?>[text_color]" value="<?php echo esc_attr( $s['text_color'] ); ?>" />
+								<input type="text" class="cg-color-field" data-preview="text" name="<?php echo esc_attr( $opt_name ); ?>[text_color]" value="<?php echo esc_attr( $prev_text ); ?>" />
 							</div>
 							<div class="cg-color-item">
 								<span class="cg-color-label"><?php esc_html_e( 'Accent / Link', 'consent-guard' ); ?></span>
-								<input type="text" class="cg-color-field" data-preview="accent" name="<?php echo esc_attr( $opt_name ); ?>[accent_color]" value="<?php echo esc_attr( $s['accent_color'] ); ?>" />
+								<input type="text" class="cg-color-field" data-preview="accent" name="<?php echo esc_attr( $opt_name ); ?>[accent_color]" value="<?php echo esc_attr( $prev_accent ); ?>" />
 							</div>
 							<div class="cg-color-item">
 								<span class="cg-color-label"><?php esc_html_e( 'Primary Button Bg', 'consent-guard' ); ?></span>
-								<input type="text" class="cg-color-field" data-preview="primary-bg" name="<?php echo esc_attr( $opt_name ); ?>[primary_btn_bg]" value="<?php echo esc_attr( $s['primary_btn_bg'] ); ?>" />
+								<input type="text" class="cg-color-field" data-preview="primary-bg" name="<?php echo esc_attr( $opt_name ); ?>[primary_btn_bg]" value="<?php echo esc_attr( $prev_primary_bg ); ?>" />
 							</div>
 							<div class="cg-color-item">
 								<span class="cg-color-label"><?php esc_html_e( 'Primary Button Text', 'consent-guard' ); ?></span>
-								<input type="text" class="cg-color-field" data-preview="primary-text" name="<?php echo esc_attr( $opt_name ); ?>[primary_btn_text]" value="<?php echo esc_attr( $s['primary_btn_text'] ); ?>" />
+								<input type="text" class="cg-color-field" data-preview="primary-text" name="<?php echo esc_attr( $opt_name ); ?>[primary_btn_text]" value="<?php echo esc_attr( $prev_primary_text ); ?>" />
 							</div>
 							<div class="cg-color-item">
 								<span class="cg-color-label"><?php esc_html_e( 'Secondary Button Bg', 'consent-guard' ); ?></span>
-								<input type="text" class="cg-color-field" data-preview="secondary-bg" name="<?php echo esc_attr( $opt_name ); ?>[secondary_btn_bg]" value="<?php echo esc_attr( $s['secondary_btn_bg'] ); ?>" />
+								<input type="text" class="cg-color-field" data-preview="secondary-bg" name="<?php echo esc_attr( $opt_name ); ?>[secondary_btn_bg]" value="<?php echo esc_attr( $prev_secondary_bg ); ?>" />
 							</div>
 							<div class="cg-color-item">
 								<span class="cg-color-label"><?php esc_html_e( 'Secondary Button Text', 'consent-guard' ); ?></span>
-								<input type="text" class="cg-color-field" data-preview="secondary-text" name="<?php echo esc_attr( $opt_name ); ?>[secondary_btn_text]" value="<?php echo esc_attr( $s['secondary_btn_text'] ); ?>" />
+								<input type="text" class="cg-color-field" data-preview="secondary-text" name="<?php echo esc_attr( $opt_name ); ?>[secondary_btn_text]" value="<?php echo esc_attr( $prev_secondary_text ); ?>" />
 							</div>
 						</div>
 					</td>

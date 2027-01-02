@@ -25,7 +25,7 @@ class Consent_Guard_Frontend {
 			return;
 		}
 
-		add_action( 'wp_enqueue_scripts', array( $this, 'enqueue_assets' ) );
+		add_action( 'wp_enqueue_scripts', array( $this, 'enqueue_assets' ), 20 );
 		add_action( 'wp_footer', array( $this, 'render_consent_ui' ), 100 );
 	}
 
@@ -85,6 +85,7 @@ class Consent_Guard_Frontend {
 				'cookieName'         => Consent_Guard_Settings::sanitize_cookie_name( $settings['cookie_name'] ),
 				'cookiePath'         => $cookie_path,
 				'cookieExpiryDays'   => absint( $settings['cookie_expiry_days'] ),
+				'clockSkewSeconds'   => Consent_Guard_Settings::get_cookie_clock_skew_seconds(),
 				'consentVersion'     => (string) $settings['consent_version'],
 				'complianceMode'     => (string) $settings['compliance_mode'],
 				'respectGpc'         => ! empty( $settings['respect_dnt_gpc'] ),
@@ -270,17 +271,18 @@ class Consent_Guard_Frontend {
 										<?php endif; ?>
 									</label>
 
-									<label class="cg-switch">
+									<span class="cg-switch">
 										<input
 											type="checkbox"
 											id="cg-toggle-<?php echo esc_attr( $slug ); ?>"
 											data-cg-category="<?php echo esc_attr( $slug ); ?>"
+											aria-describedby="cg-desc-<?php echo esc_attr( $slug ); ?>"
 											<?php echo $cat['required'] ? 'checked disabled' : ''; ?>
 										/>
 										<span class="cg-slider" aria-hidden="true"></span>
-									</label>
+									</span>
 								</div>
-								<p class="cg-category-desc"><?php echo esc_html( $cat['desc'] ); ?></p>
+								<p id="cg-desc-<?php echo esc_attr( $slug ); ?>" class="cg-category-desc"><?php echo esc_html( $cat['desc'] ); ?></p>
 							</div>
 						<?php endforeach; ?>
 					</div>

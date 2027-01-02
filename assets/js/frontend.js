@@ -17,8 +17,10 @@
 	var VALID_ACTIONS = ['accept_all', 'reject_all', 'custom', 'do_not_sell', 'gpc_opt_out', 'withdraw'];
 	var CONSENT_ID_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
 	var SYNC_STORAGE_KEY = 'consent_guard_sync_evt';
-	var SYNC_CHANNEL_NAME = 'consent_guard_sync';
+	var BLANK_PIXEL_GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 	var wpConsentTypeDefined = false;
+	var wpConsentApiPendingSync = false;
+	var wpConsentApiLateListenerBound = false;
 
 	var state = {
 		id: '',
@@ -42,7 +44,10 @@
 	var pluginRevokedProviders = {
 		clarity: false,
 		fbq: false,
-		ttq: false
+		ttq: false,
+		pintrk: false,
+		uetq: false,
+		rdt: false
 	};
 
 	var sessionGrantedCategories = {};
@@ -130,7 +135,8 @@
 		}
 		var nowSec = Math.floor(Date.now() / 1000);
 		var maxAgeSec = (cfg.cookieExpiryDays || 180) * 86400;
-		if (saved.timestamp > nowSec + 300 || (nowSec - saved.timestamp) > maxAgeSec) {
+		var skewSec = (typeof cfg.clockSkewSeconds === 'number' && cfg.clockSkewSeconds >= 0) ? cfg.clockSkewSeconds : 86400;
+		if (saved.timestamp > nowSec + skewSec || (nowSec - saved.timestamp) > maxAgeSec) {
 			return null;
 		}
 		var cats = saved.categories;
@@ -405,6 +411,45 @@
 					}
 				}
 			}
+
+			if (pluginRevokedProviders.pintrk) {
+				pluginRevokedProviders.pintrk = false;
+				if (shouldRestoreProvider('pintrk', '')) {
+					try {
+						if (typeof window.pintrk === 'function') {
+							window.pintrk('setconsent', true);
+						}
+					} catch (e) {
+						// Ignore provider error.
+					}
+				}
+			}
+
+			if (pluginRevokedProviders.uetq) {
+				pluginRevokedProviders.uetq = false;
+				if (shouldRestoreProvider('uetq', '')) {
+					try {
+						if (window.uetq && typeof window.uetq.push === 'function') {
+							window.uetq.push('consent', 'update', { ad_storage: 'granted' });
+						}
+					} catch (e) {
+						// Ignore provider error.
+					}
+				}
+			}
+
+			if (pluginRevokedProviders.rdt) {
+				pluginRevokedProviders.rdt = false;
+				if (shouldRestoreProvider('rdt', '')) {
+					try {
+						if (typeof window.rdt === 'function') {
+							window.rdt('enableFirstPartyCookies');
+						}
+					} catch (e) {
+						// Ignore provider error.
+					}
+				}
+			}
 		}
 	}
 
@@ -453,8 +498,22 @@
 		}
 
 		if (revokedCategories.indexOf('marketing') !== -1) {
-			cookiePrefixes = cookiePrefixes.concat(['_fbp', '_fbc', '_gcl_', '_ttp', '_tt_', 'li_fat_id', 'bcookie', '_uetsid', '_uetvid']);
-			storagePrefixes = storagePrefixes.concat(['_fbp', '_fbc', '_tt_', '_uetsid', '_uetvid']);
+			cookiePrefixes = cookiePrefixes.concat([
+				'_fbp', '_fbc', '_gcl_', '_ttp', '_tt_', 'li_fat_id', 'bcookie',
+				'_uetsid', '_uetvid',
+				'_pin_unauth', '_epik', '_derived_epik',
+				'_scid', '_scid_r', '_sctr',
+				'_twclid',
+				'_rdt_uuid', '_rdt_em'
+			]);
+			storagePrefixes = storagePrefixes.concat([
+				'_fbp', '_fbc', '_tt_',
+				'_uetsid', '_uetvid',
+				'_pin_unauth', '_epik', '_derived_epik',
+				'_scid', '_scid_r', '_sctr',
+				'_twclid',
+				'_rdt_uuid', '_rdt_em'
+			]);
 
 			// Meta / Facebook Pixel explicit consent revocation.
 			try {
@@ -471,6 +530,36 @@
 				if (window.ttq && typeof window.ttq.revokeConsent === 'function') {
 					window.ttq.revokeConsent();
 					pluginRevokedProviders.ttq = true;
+				}
+			} catch (e) {
+				// Ignore provider error.
+			}
+
+			// Pinterest Tag explicit consent revocation.
+			try {
+				if (typeof window.pintrk === 'function') {
+					window.pintrk('setconsent', false);
+					pluginRevokedProviders.pintrk = true;
+				}
+			} catch (e) {
+				// Ignore provider error.
+			}
+
+			// Microsoft Advertising (Bing UET) explicit consent revocation.
+			try {
+				if (window.uetq && typeof window.uetq.push === 'function') {
+					window.uetq.push('consent', 'update', { ad_storage: 'denied' });
+					pluginRevokedProviders.uetq = true;
+				}
+			} catch (e) {
+				// Ignore provider error.
+			}
+
+			// Reddit Pixel explicit consent revocation.
+			try {
+				if (typeof window.rdt === 'function') {
+					window.rdt('disableFirstPartyCookies');
+					pluginRevokedProviders.rdt = true;
 				}
 			} catch (e) {
 				// Ignore provider error.
@@ -556,21 +645,52 @@
 		}
 	}
 
+	function scheduleLateWpConsentApiSync() {
+		if (wpConsentApiLateListenerBound) {
+			return;
+		}
+		wpConsentApiLateListenerBound = true;
+		var retryLateSync = function () {
+			if (wpConsentApiPendingSync && typeof window.wp_set_consent === 'function') {
+				syncWpConsentApi(state.categories);
+			}
+		};
+		if (document.readyState !== 'complete') {
+			window.addEventListener('load', retryLateSync, { once: true });
+		} else {
+			setTimeout(retryLateSync, 100);
+		}
+	}
+
 	function syncWpConsentApi(categories) {
 		if (!cfg.wpConsentApi) {
 			return;
 		}
+		var shouldDispatchTypeDefined = !wpConsentTypeDefined;
 		if (!wpConsentTypeDefined) {
 			window.wp_consent_type = cfg.complianceMode === 'ccpa' ? 'optout' : 'optin';
 			wpConsentTypeDefined = true;
+		}
+		if (typeof window.wp_set_consent !== 'function') {
+			wpConsentApiPendingSync = true;
+			if (shouldDispatchTypeDefined) {
+				try {
+					document.dispatchEvent(new CustomEvent('wp_consent_type_defined'));
+				} catch (e) {
+					// Ignore in legacy browsers.
+				}
+			}
+			scheduleLateWpConsentApiSync();
+			return;
+		}
+		// If wp-consent-api loaded after our initial init(), re-emit wp_consent_type_defined so it registers our type.
+		if (shouldDispatchTypeDefined || wpConsentApiPendingSync) {
+			wpConsentApiPendingSync = false;
 			try {
 				document.dispatchEvent(new CustomEvent('wp_consent_type_defined'));
 			} catch (e) {
 				// Ignore in legacy browsers.
 			}
-		}
-		if (typeof window.wp_set_consent !== 'function') {
-			return;
 		}
 		window.wp_set_consent('functional', 'allow');
 		window.wp_set_consent('preferences', categories.preferences ? 'allow' : 'deny');
@@ -1011,16 +1131,22 @@
 		for (var i = 0; i < imgs.length; i++) {
 			var img = imgs[i];
 			var cat = img.getAttribute('data-consent-category');
-			if (!hasCategoryConsent(categories, cat)) {
-				continue;
-			}
-			var src = img.getAttribute('data-consent-src');
-			var srcset = img.getAttribute('data-consent-srcset');
-			if (srcset && img.getAttribute('srcset') !== srcset) {
-				img.setAttribute('srcset', srcset);
-			}
-			if (src && img.getAttribute('src') !== src) {
-				img.setAttribute('src', src);
+			if (hasCategoryConsent(categories, cat)) {
+				var src = img.getAttribute('data-consent-src');
+				var srcset = img.getAttribute('data-consent-srcset');
+				if (srcset && img.getAttribute('srcset') !== srcset) {
+					img.setAttribute('srcset', srcset);
+				}
+				if (src && img.getAttribute('src') !== src) {
+					img.setAttribute('src', src);
+				}
+			} else {
+				if (img.hasAttribute('srcset')) {
+					img.removeAttribute('srcset');
+				}
+				if (img.getAttribute('src') !== BLANK_PIXEL_GIF) {
+					img.setAttribute('src', BLANK_PIXEL_GIF);
+				}
 			}
 		}
 
@@ -1028,16 +1154,22 @@
 		for (var s = 0; s < sources.length; s++) {
 			var source = sources[s];
 			var sCat = source.getAttribute('data-consent-category');
-			if (!hasCategoryConsent(categories, sCat)) {
-				continue;
-			}
-			var sSrcset = source.getAttribute('data-consent-srcset');
-			var sSrc = source.getAttribute('data-consent-src');
-			if (sSrcset && source.getAttribute('srcset') !== sSrcset) {
-				source.setAttribute('srcset', sSrcset);
-			}
-			if (sSrc && source.getAttribute('src') !== sSrc) {
-				source.setAttribute('src', sSrc);
+			if (hasCategoryConsent(categories, sCat)) {
+				var sSrcset = source.getAttribute('data-consent-srcset');
+				var sSrc = source.getAttribute('data-consent-src');
+				if (sSrcset && source.getAttribute('srcset') !== sSrcset) {
+					source.setAttribute('srcset', sSrcset);
+				}
+				if (sSrc && source.getAttribute('src') !== sSrc) {
+					source.setAttribute('src', sSrc);
+				}
+			} else {
+				if (source.hasAttribute('srcset')) {
+					source.removeAttribute('srcset');
+				}
+				if (source.hasAttribute('src')) {
+					source.removeAttribute('src');
+				}
 			}
 		}
 
@@ -1047,9 +1179,20 @@
 			var lCat = link.getAttribute('data-consent-category');
 			var href = link.getAttribute('data-consent-href');
 			var rel = link.getAttribute('data-consent-rel');
-			if (hasCategoryConsent(categories, lCat) && href && rel && !link.getAttribute('href')) {
-				link.setAttribute('rel', rel);
-				link.setAttribute('href', href);
+			if (hasCategoryConsent(categories, lCat) && href && rel) {
+				if (link.getAttribute('rel') !== rel) {
+					link.setAttribute('rel', rel);
+				}
+				if (link.getAttribute('href') !== href) {
+					link.setAttribute('href', href);
+				}
+			} else {
+				if (link.hasAttribute('href')) {
+					link.removeAttribute('href');
+				}
+				if (link.hasAttribute('rel')) {
+					link.removeAttribute('rel');
+				}
 			}
 		}
 	}
@@ -1651,10 +1794,10 @@
 					if (node.nodeType !== 1) {
 						continue;
 					}
+					var tag = node.tagName;
 					if (
-						(node.tagName === 'SCRIPT' && node.getAttribute('data-consent-category')) ||
-						(node.tagName === 'IFRAME' && node.getAttribute('data-consent-category')) ||
-						(node.querySelector && node.querySelector('script[type="text/plain"][data-consent-category], iframe[data-consent-category]'))
+						((tag === 'SCRIPT' || tag === 'IFRAME' || tag === 'IMG' || tag === 'SOURCE' || tag === 'LINK') && node.getAttribute('data-consent-category')) ||
+						(node.querySelector && node.querySelector('script[type="text/plain"][data-consent-category], iframe[data-consent-category], img[data-consent-category], source[data-consent-category], link[data-consent-category]'))
 					) {
 						found = true;
 						break;
@@ -1881,9 +2024,6 @@
 						continue;
 					}
 					if (lowerKey === 'defer') {
-						if (val !== false && val !== 'false') {
-							el.setAttribute('data-consent-defer', 'true');
-						}
 						continue;
 					}
 					if (lowerKey === 'nomodule') {

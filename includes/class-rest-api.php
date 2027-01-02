@@ -242,9 +242,9 @@ class Consent_Guard_REST_API {
 	 * Increment and check a fixed-window rate limit counter atomically.
 	 *
 	 * Uses atomic object-cache increments when an external object cache is active,
-	 * and falls back to an atomic SQL row-level counter (`UPDATE ... option_value + 1`)
-	 * on `$wpdb->options` (compatible with both MySQL and SQLite) when no external
-	 * object cache is present.
+	 * and otherwise uses an atomic row-level counter on the dedicated `cg_rate_limits`
+	 * table (compatible with both MySQL/MariaDB and SQLite) without writing to `wp_options`
+	 * or running synchronous GC inside visitor REST requests.
 	 *
 	 * @param string $key            Rate-limit bucket key.
 	 * @param int    $limit          Maximum allowed requests in window.
@@ -270,24 +270,52 @@ class Consent_Guard_REST_API {
 		}
 
 		global $wpdb;
-		if ( isset( $wpdb ) && is_object( $wpdb ) && ! empty( $wpdb->options ) ) {
-			$window_id   = (int) floor( time() / max( 1, $window_seconds ) );
-			$option_name = 'cg_rlb_' . substr( preg_replace( '/[^a-zA-Z0-9_]/', '', $key ), 0, 32 ) . '_' . $window_id;
+		if ( isset( $wpdb ) && is_object( $wpdb ) && ! empty( $wpdb->prefix ) ) {
+			$rl_table    = Consent_Guard_Database::get_rate_limit_table_name();
+			$win_sec     = max( 1, (int) $window_seconds );
+			$window_id   = (int) floor( time() / $win_sec );
+			$expires_at  = ( $window_id + 2 ) * $win_sec;
+			$bucket_key  = substr( preg_replace( '/[^a-zA-Z0-9_]/', '', $key ), 0, 48 ) . '_' . $window_id;
+			$db_failed   = false;
+			$raw_current = null;
 
-			// Ensure bucket row exists without overwriting concurrent increments.
-			add_option( $option_name, 0, '', false );
-
-			// Atomic row-level SQL increment (works on MySQL/MariaDB and SQLite).
+			// Fast path: atomic increment if bucket row already exists.
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-			$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = option_value + 1 WHERE option_name = %s", $option_name ) );
+			$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$rl_table} SET hit_count = hit_count + 1 WHERE bucket_key = %s", $bucket_key ) );
 
-			// Read current count directly from DB to avoid stale in-memory option cache.
-			$raw_current = ( false !== $updated )
+			if ( false === $updated ) {
+				$db_failed = true;
+			} elseif ( 0 === (int) $updated ) {
+				// Row does not exist yet: insert with initial count 1 (race-safe via INSERT IGNORE).
 				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-				? $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $option_name ) )
-				: null;
+				$inserted = $wpdb->query(
+					$wpdb->prepare(
+						"INSERT IGNORE INTO {$rl_table} (bucket_key, hit_count, expires_at) VALUES (%s, 1, %d)",
+						$bucket_key,
+						$expires_at
+					)
+				);
+				if ( false === $inserted ) {
+					$db_failed = true;
+				} elseif ( (int) $inserted > 0 ) {
+					$raw_current = 1;
+				} else {
+					// Another concurrent request created the row first: increment and read back.
+					// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+					$retry_updated = $wpdb->query( $wpdb->prepare( "UPDATE {$rl_table} SET hit_count = hit_count + 1 WHERE bucket_key = %s", $bucket_key ) );
+					if ( false === $retry_updated ) {
+						$db_failed = true;
+					} else {
+						// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+						$raw_current = $wpdb->get_var( $wpdb->prepare( "SELECT hit_count FROM {$rl_table} WHERE bucket_key = %s", $bucket_key ) );
+					}
+				}
+			} else {
+				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				$raw_current = $wpdb->get_var( $wpdb->prepare( "SELECT hit_count FROM {$rl_table} WHERE bucket_key = %s", $bucket_key ) );
+			}
 
-			if ( false === $updated || null === $raw_current || false === $raw_current || ! is_numeric( $raw_current ) ) {
+			if ( $db_failed || null === $raw_current || false === $raw_current || ! is_numeric( $raw_current ) ) {
 				do_action( 'consent_guard_rate_limit_db_error', $key, isset( $wpdb->last_error ) ? (string) $wpdb->last_error : '' );
 				if ( apply_filters( 'consent_guard_rate_limit_fail_closed', false, $key ) ) {
 					return false;
@@ -295,21 +323,7 @@ class Consent_Guard_REST_API {
 				return $this->check_bounded_fallback_rate_limit( $key, min( $limit, 10 ), $window_seconds );
 			}
 
-			$current = (int) $raw_current;
-
-			// Opportunistically clean up the previous window bucket and periodically sweep abandoned buckets.
-			if ( 1 === $current ) {
-				$prev_option = 'cg_rlb_' . substr( preg_replace( '/[^a-zA-Z0-9_]/', '', $key ), 0, 32 ) . '_' . ( $window_id - 1 );
-				delete_option( $prev_option );
-
-				$last_gc = (int) get_option( 'cg_rl_gc_last', 0 );
-				if ( ( time() - $last_gc ) >= 300 ) {
-					update_option( 'cg_rl_gc_last', time(), false );
-					Consent_Guard_Database::cleanup_stale_rate_limit_buckets( $window_seconds, 200 );
-				}
-			}
-
-			return $current <= $limit;
+			return (int) $raw_current <= $limit;
 		}
 
 		return $this->check_bounded_fallback_rate_limit( $key, $limit, $window_seconds );
@@ -399,21 +413,25 @@ class Consent_Guard_REST_API {
 			return new WP_Error( 'consent_guard_payload_too_large', __( 'Consent log payload exceeds maximum size.', 'consent-guard' ), array( 'status' => 413 ) );
 		}
 
-		// Verify full Origin (scheme + host + effective port) or Referer matches this site when provided.
+		// Require same-origin Origin or Referer header on browser POSTs (opt-in filter for headless testing).
 		$site_origin = $this->parse_normalized_origin( home_url(), false );
 		$origin      = $request->get_header( 'origin' );
 		$referer     = $request->get_header( 'referer' );
+		$has_origin  = null !== $origin && '' !== trim( (string) $origin );
+		$has_referer = null !== $referer && '' !== trim( (string) $referer );
 
-		if ( null !== $origin && '' !== trim( (string) $origin ) ) {
+		if ( $has_origin ) {
 			$parsed_origin = $this->parse_normalized_origin( (string) $origin, true );
 			if ( ! $this->origins_match( $parsed_origin, $site_origin ) ) {
 				return new WP_Error( 'consent_guard_invalid_origin', __( 'Cross-origin consent log rejected.', 'consent-guard' ), array( 'status' => 403 ) );
 			}
-		} elseif ( null !== $referer && '' !== trim( (string) $referer ) ) {
+		} elseif ( $has_referer ) {
 			$parsed_referer = $this->parse_normalized_origin( (string) $referer, false );
 			if ( ! $this->origins_match( $parsed_referer, $site_origin ) ) {
 				return new WP_Error( 'consent_guard_invalid_referer', __( 'Cross-origin consent log rejected.', 'consent-guard' ), array( 'status' => 403 ) );
 			}
+		} elseif ( ! apply_filters( 'consent_guard_allow_missing_origin', false, $request ) ) {
+			return new WP_Error( 'consent_guard_missing_origin', __( 'Missing Origin or Referer header.', 'consent-guard' ), array( 'status' => 403 ) );
 		}
 
 		// Reject cross-site and cross-subdomain browser fetches via Fetch Metadata header.
@@ -439,10 +457,10 @@ class Consent_Guard_REST_API {
 			return new WP_Error( 'consent_guard_rate_limited', __( 'Too many consent updates. Please try again shortly.', 'consent-guard' ), array( 'status' => 429 ) );
 		}
 
-		// Secondary per-consent-ID burst rate limit (read from JSON body only).
+		// Secondary per-consent-ID burst rate limit (only for valid consent_id format so malformed payloads do not create buckets).
 		$json_params = $request->get_json_params();
 		$consent_id  = ( is_array( $json_params ) && isset( $json_params['consent_id'] ) && is_string( $json_params['consent_id'] ) ) ? $json_params['consent_id'] : '';
-		if ( '' !== $consent_id ) {
+		if ( '' !== $consent_id && preg_match( '/^[a-zA-Z0-9_-]{8,64}$/', $consent_id ) ) {
 			$cid_hash = substr( Consent_Guard_Database::anonymize_hash( $consent_id ), 0, 20 );
 			$cid_key  = 'cid_' . $cid_hash;
 			if ( ! $this->check_rate_limit( $cid_key, self::RATE_LIMIT_CONSENT_ID_PER_MINUTE, MINUTE_IN_SECONDS ) ) {
@@ -616,11 +634,12 @@ class Consent_Guard_REST_API {
 				'logged'       => true,
 				'id'           => (int) $result['id'],
 				'deduplicated' => $deduplicated,
+				'server_time'  => time(),
 			),
 			$deduplicated ? 200 : 201
 		);
 		if ( method_exists( $response, 'header' ) ) {
-			$response->header( 'X-ConsentGuard-API-Version', defined( 'CONSENT_GUARD_VERSION' ) ? CONSENT_GUARD_VERSION : '1.1.6' );
+			$response->header( 'X-ConsentGuard-API-Version', defined( 'CONSENT_GUARD_VERSION' ) ? CONSENT_GUARD_VERSION : '1.1.7' );
 		}
 
 		return $response;
